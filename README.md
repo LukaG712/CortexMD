@@ -47,11 +47,11 @@
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🧠 Grounded AI Studio</h3>
+      <h3>🧠 Grounded AI Studio &amp; Zen Diffs</h3>
       <ul>
-        <li><strong>Verifiable Citations:</strong> Streaming SSE answers with exact <code>#Lstart-Lend</code> line citations and hover previews.</li>
-        <li><strong>Synthesis &amp; Audio:</strong> One-click Study Guides, FAQs, Contradiction Scans, Two-Host Audio Briefings, and URL Web Clipper.</li>
-        <li><strong>Diff-Gated Agents:</strong> Inline <code>Ctrl+I</code> rewrites and Vault Gardener edits render unified diffs for human approval before touching disk.</li>
+        <li><strong>Inline Tracked-Changes Diffing:</strong> Word, sentence, and character diff granularities with per-change Accept/Reject (<code>Tab</code>/<code>Y</code>/<code>N</code>) directly in your prose.</li>
+        <li><strong>Custom Prompts &amp; Style Memory:</strong> Pin reusable AI edit &amp; translation commands to the floating selection bar and enforce workspace style guides &amp; terminology glossaries.</li>
+        <li><strong>Verifiable RAG &amp; Synthesis:</strong> Streaming SSE answers with <code>#Lstart-Lend</code> citations, Study Guides, Two-Host Audio Briefings, and approval-gated Vault Gardener.</li>
       </ul>
     </td>
   </tr>
@@ -65,11 +65,11 @@
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🔄 Conflict-Safe Sync &amp; Craft</h3>
+      <h3>🔄 Zen Craft, Export &amp; Google Docs Sync</h3>
       <ul>
-        <li><strong>Optimistic Concurrency:</strong> <code>baseSha256</code> verification catches concurrent edits and opens a 3-way hunk-by-hunk conflict resolver.</li>
-        <li><strong>Offline PWA + Git:</strong> Real-time SSE sync, IndexedDB offline mirror, version snapshots, and per-vault Git commits.</li>
-        <li><strong>Editorial Craft:</strong> Switch between <strong>Obsidian Dark</strong> and <strong>Paper</strong>, toggle <strong>Editorial Serif</strong>, or enter <strong>Zen Focus</strong> mode.</li>
+        <li><strong>Minimalist Zen Canvas:</strong> Monochrome <strong>Carbon Black</strong> &amp; <strong>White</strong> themes that automatically follow Windows/OS dark &amp; light mode, floating selection toolbar, customizable Serif/Sans/Mono typography, and fullscreen Zen mode (<code>Ctrl+Shift+Z</code>).</li>
+        <li><strong>Google Docs &amp; Rich Export:</strong> Two-way push/pull/import with Google Drive Docs plus clean export to Word (<code>.docx</code>), print-ready PDF, standalone HTML, and clean Markdown.</li>
+        <li><strong>Conflict-Safe Local-First Sync:</strong> Real-time SSE sync, 3-way hunk-by-hunk conflict resolver, IndexedDB offline mirror, version snapshots, and per-vault Git commits.</li>
       </ul>
     </td>
   </tr>

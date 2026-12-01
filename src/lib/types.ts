@@ -376,3 +376,124 @@ export interface BriefingResultItem {
   savedNoteId: string | null;
   usedProvider: ProviderId;
 }
+
+export type DiffGranularity = "word" | "sentence" | "char";
+
+export interface ProseDiffToken {
+  type: "equal" | "delete" | "insert";
+  text: string;
+  hunkId?: string;
+}
+
+export interface ProseDiffHunk {
+  id: string;
+  kind: "replace" | "insert" | "delete";
+  original: string;
+  revised: string;
+}
+
+export interface ProseDiffResult {
+  granularity: DiffGranularity;
+  tokens: ProseDiffToken[];
+  hunks: ProseDiffHunk[];
+  stats: {
+    totalHunks: number;
+    addedWords: number;
+    removedWords: number;
+  };
+}
+
+export interface WritingGlossaryEntry {
+  term: string;
+  avoid: string;
+  note?: string;
+}
+
+export interface WritingMetrics {
+  wordCount: number;
+  charCount: number;
+  sentenceCount: number;
+  paragraphCount: number;
+  readingTimeMin: number;
+  avgSentenceLength: number;
+  readabilityScore: number;
+  readabilityLabel: string;
+  glossaryAlerts: Array<{ preferred: string; found: string; count: number }>;
+}
+
+export interface WritingPromptItem {
+  id: string;
+  workspaceId: string;
+  name: string;
+  category: "edit" | "tone" | "structure" | "translate" | "custom";
+  instruction: string;
+  targetLanguage: string;
+  isPinned: boolean;
+  isBuiltin: boolean;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WritingProfileItem {
+  workspaceId: string;
+  styleGuide:
+    | "none"
+    | "executive"
+    | "editorial"
+    | "technical"
+    | "apa"
+    | "chicago"
+    | "conversational";
+  tone: string;
+  voiceRules: string;
+  glossary: WritingGlossaryEntry[];
+  defaultDiffLevel: DiffGranularity;
+  updatedAt: number;
+}
+
+export type ZenFontFamily =
+  | "grotesk"
+  | "swiss"
+  | "plex-mono"
+  | "space-mono"
+  | "jetbrains"
+  | "editorial";
+
+export interface ZenTypographySettings {
+  fontFamily: ZenFontFamily;
+  fontSize: number; // 14 - 22 px
+  lineHeight: number; // 1.55 - 2.0
+  measure: "narrow" | "medium" | "wide" | "full";
+  focusParagraph: boolean;
+  showLineNumbers: boolean;
+}
+
+export interface GDriveStatusItem {
+  connected: boolean;
+  authMode: "none" | "oauth" | "token";
+  hasClientCredentials: boolean;
+  accountEmail: string;
+  folderId: string;
+  statusDetail: string;
+}
+
+export interface GDriveFileItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime: string;
+  webViewLink: string;
+}
+
+export interface GDriveSyncLinkItem {
+  noteId: string;
+  workspaceId: string;
+  gdriveFileId: string;
+  gdriveName: string;
+  driveUrl: string;
+  lastSyncedSha256: string;
+  lastSyncedAt: number;
+  remoteModifiedTime: string;
+}
+

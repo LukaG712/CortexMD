@@ -245,6 +245,50 @@ CREATE TABLE IF NOT EXISTS workspace_members (
   FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS writing_prompts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'edit',
+  instruction TEXT NOT NULL,
+  target_language TEXT NOT NULL DEFAULT '',
+  is_pinned INTEGER NOT NULL DEFAULT 0,
+  is_builtin INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 100,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_writing_prompts_ws ON writing_prompts(workspace_id, sort_order, created_at);
+
+CREATE TABLE IF NOT EXISTS writing_profiles (
+  workspace_id TEXT PRIMARY KEY,
+  style_guide TEXT NOT NULL DEFAULT 'none',
+  tone TEXT NOT NULL DEFAULT 'clear',
+  voice_rules TEXT NOT NULL DEFAULT '',
+  glossary_json TEXT NOT NULL DEFAULT '[]',
+  default_diff_level TEXT NOT NULL DEFAULT 'word' CHECK(default_diff_level IN ('word', 'sentence', 'char')),
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS gdrive_sync_links (
+  note_id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  gdrive_file_id TEXT NOT NULL,
+  gdrive_name TEXT NOT NULL DEFAULT '',
+  drive_url TEXT NOT NULL DEFAULT '',
+  last_synced_sha256 TEXT NOT NULL DEFAULT '',
+  last_synced_at INTEGER NOT NULL,
+  remote_modified_time TEXT NOT NULL DEFAULT '',
+  FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE,
+  FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_gdrive_links_ws ON gdrive_sync_links(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_gdrive_links_file ON gdrive_sync_links(gdrive_file_id);
 `;
 
 /** Return the initialized SQLite DatabaseSync singleton for the current CORTEX_DATA_DIR. */

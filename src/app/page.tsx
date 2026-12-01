@@ -18,19 +18,19 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
+  Feather,
   FilePlus2,
   FileText,
-  Flame,
   Folder,
   FolderPlus,
   Home,
   Kanban,
+  Layers,
   LayoutGrid,
   LogOut,
   Maximize2,
   Menu,
   Minimize2,
-  Moon,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
@@ -42,10 +42,11 @@ import {
   Settings,
   Sparkles,
   Star,
-  Sun,
   Tag,
   Trash2,
+  Type,
   Upload,
+  Wand2,
   X,
 } from "lucide-react";
 import { AiSidebar } from "@/components/AiSidebar";
@@ -57,6 +58,8 @@ import { LoginScreen } from "@/components/LoginScreen";
 import { MarkdownWorkspace } from "@/components/MarkdownWorkspace";
 import { SpatialCanvasView } from "@/components/SpatialCanvasView";
 import { VaultHomeDashboard } from "@/components/VaultHomeDashboard";
+import { WritingStudioModal } from "@/components/WritingStudioModal";
+import { ZenDriveExportModal } from "@/components/ZenDriveExportModal";
 import {
   ImportVaultModal,
   KanbanTasksView,
@@ -72,6 +75,7 @@ import {
   ConflictState,
   CortexQueryResultItem,
   FolderPermissionItem,
+  GDriveSyncLinkItem,
   GraphData,
   HeadingItem,
   NoteDetail,
@@ -90,10 +94,25 @@ import {
   UnlinkedMentionItem,
   VersionItem,
   WorkspaceItem,
+  WritingProfileItem,
+  WritingPromptItem,
+  ZenTypographySettings,
 } from "@/lib/types";
+
+import { ZEN_FONT_OPTIONS, normalizeZenFontFamily } from "@/lib/fonts";
 
 const OFFLINE_QUEUE_KEY = "cortexmd_offline_queue_v1";
 const NOTE_CACHE_KEY = "cortexmd_note_cache_v1";
+const ZEN_TYPOGRAPHY_KEY = "cortexmd_zen_typography_v1";
+
+const DEFAULT_ZEN_TYPOGRAPHY: ZenTypographySettings = {
+  fontFamily: "grotesk",
+  fontSize: 17,
+  lineHeight: 1.75,
+  measure: "medium",
+  focusParagraph: false,
+  showLineNumbers: false,
+};
 
 export default function CortexMdPage() {
   const [authChecked, setAuthChecked] = useState(false);
@@ -104,14 +123,26 @@ export default function CortexMdPage() {
   } | null>(null);
   const [csrfToken, setCsrfToken] = useState("");
 
-  // Layout state
+  // Layout state — Minimalist Zen Editor primary experience (AI Studio & PKM views tucked on demand)
   const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(false);
   const [mainView, setMainView] = useState<
     "home" | "notes" | "graph" | "kanban" | "canvas" | "calendar" | "cards"
   >("notes");
-  const [theme, setTheme] = useState<"obsidian" | "paper">("obsidian");
+  const [themePreference, setThemePreference] = useState<"system" | "carbon" | "white">("system");
+  const [resolvedTheme, setResolvedTheme] = useState<"carbon" | "white">("carbon");
   const [zenMode, setZenMode] = useState(false);
+  const [typography, setTypography] = useState<ZenTypographySettings>(DEFAULT_ZEN_TYPOGRAPHY);
+  const [pkmMenuOpen, setPkmMenuOpen] = useState(false);
+  const [typoPopoverOpen, setTypoPopoverOpen] = useState(false);
+  const [writingStudioOpen, setWritingStudioOpen] = useState(false);
+  const [driveExportModal, setDriveExportModal] = useState<{
+    open: boolean;
+    tab: "export" | "gdrive";
+  }>({ open: false, tab: "export" });
+  const [writingPrompts, setWritingPrompts] = useState<WritingPromptItem[]>([]);
+  const [writingProfile, setWritingProfile] = useState<WritingProfileItem | null>(null);
+  const [gdriveLinks, setGdriveLinks] = useState<Record<string, GDriveSyncLinkItem>>({});
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdInitialQuery, setCmdInitialQuery] = useState("");
   const [savedSearches, setSavedSearches] = useState<SavedSearchItem[]>([]);
@@ -222,27 +253,87 @@ export default function CortexMdPage() {
     }
   }, []);
 
-  // Hydrate and sync Obsidian / Warm Paper theme
+  // Hydrate theme preference ("system" by default -> auto-follows Windows/OS Light & Dark mode)
   useEffect(() => {
     try {
-      const saved = window.localStorage.getItem("cortexmd_theme_v1");
-      const next = saved === "paper" ? "paper" : "obsidian";
-      setTheme(next);
-      document.documentElement.dataset.theme = next;
+      const saved = window.localStorage.getItem("cortexmd_theme_v2");
+      const pref: "system" | "carbon" | "white" =
+        saved === "carbon" || saved === "white" || saved === "system"
+          ? saved
+          : "system";
+      setThemePreference(pref);
     } catch {
-      document.documentElement.dataset.theme = "obsidian";
+      setThemePreference("system");
+    }
+    try {
+      const savedTypo = window.localStorage.getItem(ZEN_TYPOGRAPHY_KEY);
+      if (savedTypo) {
+        const parsed = JSON.parse(savedTypo) as Partial<ZenTypographySettings>;
+        setTypography((prev) => ({
+          ...prev,
+          ...parsed,
+          fontFamily: normalizeZenFontFamily(parsed.fontFamily),
+        }));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const gd = params.get("gdrive");
+      if (gd === "connected") {
+        notify("Google Drive connected! You can now sync and import Google Docs.");
+        setDriveExportModal({ open: true, tab: "gdrive" });
+        window.history.replaceState({}, "", window.location.pathname);
+      } else if (gd === "error" || gd === "state_error") {
+        notify("Google Drive OAuth did not complete. Please verify credentials.");
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    } catch {
+      // ignore URL errors
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Automatically sync with Windows / OS color-scheme changes in real time
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+
+    const applyResolved = () => {
+      const next: "carbon" | "white" =
+        themePreference === "system"
+          ? mq.matches
+            ? "carbon"
+            : "white"
+          : themePreference;
+      setResolvedTheme(next);
+      document.documentElement.dataset.theme = next;
+      document.documentElement.style.colorScheme = next === "white" ? "light" : "dark";
+    };
+
+    applyResolved();
+    mq.addEventListener("change", applyResolved);
+    return () => mq.removeEventListener("change", applyResolved);
+  }, [themePreference]);
+
+  const setThemeMode = useCallback((next: "system" | "carbon" | "white") => {
+    setThemePreference(next);
+    try {
+      window.localStorage.setItem("cortexmd_theme_v2", next);
+    } catch {
+      // ignore storage errors
     }
   }, []);
 
-  const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === "obsidian" ? "paper" : "obsidian";
+  const updateTypography = useCallback((patch: Partial<ZenTypographySettings>) => {
+    setTypography((prev) => {
+      const next = { ...prev, ...patch };
       try {
-        window.localStorage.setItem("cortexmd_theme_v1", next);
+        window.localStorage.setItem(ZEN_TYPOGRAPHY_KEY, JSON.stringify(next));
       } catch {
         // ignore storage errors
       }
-      document.documentElement.dataset.theme = next;
       return next;
     });
   }, []);
@@ -282,12 +373,15 @@ export default function CortexMdPage() {
     return Math.max(1, streak);
   }, [notes]);
 
-  // Global Ctrl+K command palette shortcut
+  // Global Ctrl+K command palette and Ctrl+Shift+Z Zen Focus shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        setZenMode((v) => !v);
       } else if (
         e.key === "Escape" &&
         zenMode &&
@@ -295,7 +389,9 @@ export default function CortexMdPage() {
         !newNoteModalOpen &&
         !newWorkspaceModalOpen &&
         !importModalOpen &&
-        !settingsModalOpen
+        !settingsModalOpen &&
+        !writingStudioOpen &&
+        !driveExportModal.open
       ) {
         setZenMode(false);
       }
@@ -309,6 +405,8 @@ export default function CortexMdPage() {
     newWorkspaceModalOpen,
     importModalOpen,
     settingsModalOpen,
+    writingStudioOpen,
+    driveExportModal.open,
   ]);
 
   // Initial auth check
@@ -351,9 +449,12 @@ export default function CortexMdPage() {
           const cached = await getCachedNotesListOffline(slug);
           if (cached.length > 0) setNotes(cached);
         }
-        const [taskRes, savedRes] = await Promise.all([
+        const [taskRes, savedRes, promptsRes, profileRes, gdriveRes] = await Promise.all([
           fetch(`/api/notes?workspaceSlug=${encodeURIComponent(slug)}&view=tasks`),
           fetch(`/api/search/saved?workspaceSlug=${encodeURIComponent(slug)}`),
+          fetch(`/api/writing/prompts?workspaceSlug=${encodeURIComponent(slug)}`),
+          fetch(`/api/writing/profile?workspaceSlug=${encodeURIComponent(slug)}`),
+          fetch(`/api/integrations/gdrive/sync?workspaceSlug=${encodeURIComponent(slug)}`),
         ]);
         if (taskRes.ok) {
           const tData = await taskRes.json();
@@ -362,6 +463,22 @@ export default function CortexMdPage() {
         if (savedRes.ok) {
           const sData = await savedRes.json();
           setSavedSearches(sData.searches || []);
+        }
+        if (promptsRes.ok) {
+          const pData = await promptsRes.json();
+          setWritingPrompts(pData.prompts || []);
+        }
+        if (profileRes.ok) {
+          const prData = await profileRes.json();
+          setWritingProfile(prData.profile || null);
+        }
+        if (gdriveRes.ok) {
+          const gdData = await gdriveRes.json();
+          const map: Record<string, GDriveSyncLinkItem> = {};
+          for (const link of (gdData.links || []) as GDriveSyncLinkItem[]) {
+            map[link.noteId] = link;
+          }
+          setGdriveLinks(map);
         }
       } catch {
         const cached = await getCachedNotesListOffline(slug);
@@ -953,13 +1070,14 @@ export default function CortexMdPage() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#09090b] text-zinc-100 overflow-hidden">
-      {/* Top Bar */}
-      <header className="h-12 px-3 border-b border-zinc-800/90 bg-[#0d0d11] flex items-center justify-between gap-2 shrink-0">
+      {/* Minimalist Zen Editor Top Bar (hidden in fullscreen Zen Mode) */}
+      {!zenMode && (
+      <header className="h-11 px-3 border-b border-zinc-800/75 bg-[#0d0d11] flex items-center justify-between gap-2 shrink-0 relative z-30">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setLeftOpen((v) => !v)}
-            title="Toggle Vault Sidebar"
+            title="Toggle Document Sidebar"
             className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 cursor-pointer"
           >
             {leftOpen ? (
@@ -970,16 +1088,21 @@ export default function CortexMdPage() {
             <Menu className="w-4 h-4 md:hidden" />
           </button>
 
-          <div className="flex items-center gap-1.5 font-semibold text-sm tracking-tight text-zinc-100">
-            <Network className="w-4 h-4 text-emerald-400 shrink-0" />
+          <button
+            type="button"
+            onClick={() => setMainView("notes")}
+            className="flex items-center gap-1.5 font-semibold text-sm tracking-tight text-zinc-100 hover:text-emerald-300 transition cursor-pointer"
+            title="CortexMD Zen Studio"
+          >
+            <Feather className="w-4 h-4 text-emerald-400 shrink-0" />
             <span className="hidden sm:inline">CortexMD</span>
-          </div>
+          </button>
 
           <select
             aria-label="Active Workspace"
             value={activeWorkspaceSlug}
             onChange={(e) => setActiveWorkspaceSlug(e.target.value)}
-            className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-200 focus:outline-none focus:border-emerald-500 max-w-[170px] sm:max-w-[230px]"
+            className="rounded-lg border border-zinc-800/90 bg-zinc-950 px-2 py-1 text-xs font-medium text-zinc-200 focus:outline-none focus:border-emerald-500 max-w-[150px] sm:max-w-[200px]"
           >
             {workspaces.map((w) => (
               <option key={w.id} value={w.slug}>
@@ -989,18 +1112,18 @@ export default function CortexMdPage() {
           </select>
         </div>
 
-        {/* Center Command Palette & View Modes */}
-        <div className="flex items-center gap-2">
+        {/* Center: Clean Search + Tucked PKM Views Dropdown */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setCmdOpen(true)}
-            className="hidden sm:flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-3 py-1 text-xs text-zinc-400 min-w-[200px] lg:min-w-[280px] justify-between cursor-pointer"
+            className="hidden sm:flex items-center gap-2 rounded-lg border border-zinc-800/90 bg-zinc-950 hover:border-zinc-700 px-3 py-1 text-xs text-zinc-400 min-w-[180px] lg:min-w-[250px] justify-between cursor-pointer"
           >
-            <span className="inline-flex items-center gap-1.5">
-              <Search className="w-3.5 h-3.5 text-zinc-500" />
-              Search notes &amp; concepts...
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+              <span className="truncate">Search documents…</span>
             </span>
-            <kbd className="text-[10px] font-mono bg-zinc-900 px-1.5 py-0.5 rounded border border-zinc-800 text-zinc-500">
+            <kbd className="text-[10px] font-mono bg-zinc-900 px-1.5 py-0.5 rounded border border-zinc-800 text-zinc-500 shrink-0">
               Ctrl K
             </kbd>
           </button>
@@ -1014,143 +1137,273 @@ export default function CortexMdPage() {
             <Search className="w-4 h-4" />
           </button>
 
-          <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+          {/* Secondary PKM Views Menu (Graph, Canvas, Flashcards, Kanban, Calendar, Home) */}
+          <div className="relative">
             <button
               type="button"
-              onClick={() => setMainView("home")}
-              className={`framer-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
-                mainView === "home"
-                  ? "bg-zinc-800 text-zinc-100 font-medium"
-                  : "text-zinc-400 hover:text-zinc-200"
+              onClick={() => {
+                setPkmMenuOpen((v) => !v);
+                setTypoPopoverOpen(false);
+              }}
+              className={`framer-press inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition cursor-pointer ${
+                mainView !== "notes"
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 font-medium"
+                  : "border-zinc-800/90 bg-zinc-950 text-zinc-300 hover:bg-zinc-800"
               }`}
+              title="Switch between Editor and Knowledge Base views"
             >
-              <Home className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Home</span>
+              <Layers className="w-3.5 h-3.5" />
+              <span className="hidden md:inline capitalize">
+                {mainView === "notes"
+                  ? "Tools"
+                  : mainView === "cards"
+                    ? "Flashcards"
+                    : mainView === "kanban"
+                      ? "Tasks"
+                      : mainView}
+              </span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
             </button>
-            <button
-              type="button"
-              onClick={() => setMainView("notes")}
-              className={`framer-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
-                mainView === "notes"
-                  ? "bg-zinc-800 text-zinc-100 font-medium"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Notes</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMainView("graph")}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
-                mainView === "graph"
-                  ? "bg-zinc-800 text-zinc-100 font-medium"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <Network className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Graph</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMainView("kanban")}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
-                mainView === "kanban"
-                  ? "bg-zinc-800 text-zinc-100 font-medium"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <Kanban className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Tasks</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMainView("canvas")}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
-                mainView === "canvas"
-                  ? "bg-zinc-800 text-zinc-100 font-medium"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Canvas</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMainView("calendar")}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
-                mainView === "calendar"
-                  ? "bg-zinc-800 text-zinc-100 font-medium"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <CalendarDays className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Calendar</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMainView("cards")}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md cursor-pointer ${
-                mainView === "cards"
-                  ? "bg-zinc-800 text-zinc-100 font-medium"
-                  : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <Brain className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Cards</span>
-            </button>
+
+            {pkmMenuOpen && (
+              <div className="absolute left-0 mt-1.5 z-50 w-52 rounded-xl border border-zinc-800 bg-[#111114] shadow-2xl p-1.5 text-xs space-y-0.5">
+                {(
+                  [
+                    { id: "notes", label: "Zen Editor", desc: "Primary writing canvas", icon: BookOpen },
+                    { id: "home", label: "Vault Home", desc: "Recent notes & streak", icon: Home },
+                    { id: "graph", label: "Knowledge Graph", desc: "Force-directed links", icon: Network },
+                    { id: "kanban", label: "Kanban Tasks", desc: "Markdown task board", icon: Kanban },
+                    { id: "canvas", label: "Spatial Canvas", desc: "JSON Canvas board", icon: LayoutGrid },
+                    { id: "calendar", label: "Daily Calendar", desc: "Activity heatmap", icon: CalendarDays },
+                    { id: "cards", label: "Flashcards", desc: "SM-2 spaced repetition", icon: Brain },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = mainView === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setMainView(item.id);
+                        setPkmMenuOpen(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 transition cursor-pointer ${
+                        active
+                          ? "bg-emerald-500/15 text-emerald-300 font-medium"
+                          : "text-zinc-300 hover:bg-zinc-800/80"
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="leading-tight">{item.label}</div>
+                        <div className="text-[10px] text-zinc-500 truncate">{item.desc}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Right Controls */}
+        {/* Right Controls: Typography/Theme, Writing Studio, Zen Focus, AI Studio */}
         <div className="flex items-center gap-1.5">
+          {/* Zen Typography & Appearance Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setTypoPopoverOpen((v) => !v);
+                setPkmMenuOpen(false);
+              }}
+              title="Typography, Width, Focus Mode & Theme"
+              className={`framer-press inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition cursor-pointer ${
+                typoPopoverOpen
+                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                  : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800"
+              }`}
+            >
+              <Type className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline font-serif">Aa</span>
+            </button>
+
+            {typoPopoverOpen && (
+              <div className="absolute right-0 mt-1.5 z-50 w-80 rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl p-4 space-y-3.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-zinc-100">Zen Canvas Appearance</span>
+                  <button
+                    type="button"
+                    onClick={() => setTypoPopoverOpen(false)}
+                    className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Theme: Auto (follows Windows/OS) / Carbon / White */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                    <span>Appearance</span>
+                    {themePreference === "system" && (
+                      <span className="font-mono normal-case text-zinc-500">
+                        OS: {resolvedTheme === "carbon" ? "Carbon" : "White"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: "system", label: "Auto" },
+                        { id: "carbon", label: "Carbon" },
+                        { id: "white", label: "White" },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setThemeMode(t.id)}
+                        className={`py-1.5 rounded-lg border text-[11px] cursor-pointer transition ${
+                          themePreference === t.id
+                            ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300 font-semibold"
+                            : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Typeface: Minimalist Brutalist & Editorial Specimen Grid */}
+                <div className="space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                    Typeface
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {ZEN_FONT_OPTIONS.map((f) => {
+                      const active = typography.fontFamily === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => updateTypography({ fontFamily: f.id })}
+                          className={`text-left px-2.5 py-2 rounded-lg border cursor-pointer transition ${
+                            active
+                              ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
+                              : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
+                          }`}
+                        >
+                          <div className={`text-xs font-medium leading-tight ${f.className}`}>
+                            {f.label}
+                          </div>
+                          <div className="text-[9px] font-mono uppercase tracking-wider text-zinc-500 mt-0.5">
+                            {f.vibe}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Font Size & Line Height */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-zinc-400">Font Size</span>
+                    <span className="font-mono text-zinc-300">{typography.fontSize}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={14}
+                    max={22}
+                    step={1}
+                    value={typography.fontSize}
+                    onChange={(e) => updateTypography({ fontSize: Number(e.target.value) })}
+                    className="w-full accent-emerald-500 cursor-pointer"
+                  />
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-zinc-400">Line Spacing</span>
+                    <span className="font-mono text-zinc-300">{typography.lineHeight.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.55}
+                    max={2.0}
+                    step={0.05}
+                    value={typography.lineHeight}
+                    onChange={(e) => updateTypography({ lineHeight: Number(e.target.value) })}
+                    className="w-full accent-emerald-500 cursor-pointer"
+                  />
+                </div>
+
+                {/* Writing Width */}
+                <div className="space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                    Writing Width
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(["narrow", "medium", "wide", "full"] as const).map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => updateTypography({ measure: w })}
+                        className={`py-1 rounded-md border text-[10px] capitalize cursor-pointer ${
+                          typography.measure === w
+                            ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300 font-semibold"
+                            : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {w}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Focus & Gutter Toggles */}
+                <div className="space-y-1.5 pt-1 border-t border-zinc-800">
+                  <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer">
+                    <span>Paragraph Focus Indicator</span>
+                    <input
+                      type="checkbox"
+                      checked={typography.focusParagraph}
+                      onChange={(e) => updateTypography({ focusParagraph: e.target.checked })}
+                      className="accent-emerald-500"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer">
+                    <span>Show Line Numbers in Write Mode</span>
+                    <input
+                      type="checkbox"
+                      checked={typography.showLineNumbers}
+                      onChange={(e) => updateTypography({ showLineNumbers: e.target.checked })}
+                      className="accent-emerald-500"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
-            onClick={() => setMainView("home")}
-            title={`Daily knowledge streak: ${streakDays} day${streakDays === 1 ? "" : "s"}`}
-            className="framer-press hidden sm:inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/15 transition cursor-pointer"
+            onClick={() => setWritingStudioOpen(true)}
+            title="Custom AI Prompts, Style Guide & Terminology Memory"
+            className="framer-press hidden sm:inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 hover:bg-zinc-800 px-2 py-1 text-[11px] text-zinc-300 transition cursor-pointer"
           >
-            <Flame className="w-3.5 h-3.5" />
-            <span>{streakDays}d</span>
+            <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="hidden xl:inline">Prompts</span>
           </button>
 
           <button
             type="button"
-            onClick={toggleTheme}
-            title={
-              theme === "obsidian"
-                ? "Switch to Paper / Aesop light theme"
-                : "Switch to Obsidian dark theme"
-            }
-            aria-label="Toggle color theme"
-            className="framer-press inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 transition cursor-pointer"
+            onClick={() => setZenMode(true)}
+            title="Enter Distraction-Free Zen Mode (Ctrl+Shift+Z)"
+            className="framer-press inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 hover:bg-zinc-800 px-2 py-1 text-[11px] text-zinc-300 transition cursor-pointer"
           >
-            {theme === "obsidian" ? (
-              <Sun className="w-3.5 h-3.5 text-amber-300" />
-            ) : (
-              <Moon className="w-3.5 h-3.5 text-emerald-600" />
-            )}
-            <span className="hidden xl:inline capitalize">{theme}</span>
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Zen</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setZenMode((v) => !v)}
-            title={zenMode ? "Exit Zen Focus Mode" : "Enter Zen Focus Mode"}
-            aria-pressed={zenMode}
-            className={`framer-press inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition cursor-pointer ${
-              zenMode
-                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 font-medium"
-                : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
-            }`}
-          >
-            {zenMode ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden xl:inline">{zenMode ? "Exit Zen" : "Zen"}</span>
-          </button>
           {!isOnline || offlineQueue.length > 0 ? (
             <button
               type="button"
@@ -1166,13 +1419,15 @@ export default function CortexMdPage() {
               </span>
             </button>
           ) : (
-            <span
-              title="Real-time server sync connected"
-              className="hidden md:inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300"
+            <button
+              type="button"
+              onClick={() => setDriveExportModal({ open: true, tab: "gdrive" })}
+              title="Live local sync connected — click for Google Docs Sync"
+              className="hidden md:inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 hover:border-emerald-500/40 px-2 py-1 text-[11px] text-zinc-400 hover:text-emerald-300 cursor-pointer"
             >
-              <Cloud className="w-3 h-3" />
-              Live
-            </span>
+              <Cloud className="w-3 h-3 text-emerald-400" />
+              <span className="hidden xl:inline">Drive</span>
+            </button>
           )}
 
           <button
@@ -1214,6 +1469,7 @@ export default function CortexMdPage() {
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Three-Pane Workspace */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
@@ -1597,6 +1853,14 @@ export default function CortexMdPage() {
               queryResults={queryResults}
               highlightLines={highlightLines}
               conflict={conflict}
+              typography={typography}
+              writingPrompts={writingPrompts}
+              writingProfile={writingProfile}
+              noteGDriveLink={activeNote ? gdriveLinks[activeNote.id] || null : null}
+              onOpenWritingStudio={() => setWritingStudioOpen(true)}
+              onOpenDriveExport={(tab = "export") =>
+                setDriveExportModal({ open: true, tab })
+              }
               onClearHighlight={() => setHighlightLines(null)}
               onSelectTab={(id) => openNote(id)}
               onCloseTab={(id) => {
@@ -1647,7 +1911,14 @@ export default function CortexMdPage() {
                   `Renamed to ${renamed.relPath} (refactored ${data.refactoredBacklinksCount ?? 0} backlink(s) across ${data.updatedReferrerCount ?? 0} note(s)).`,
                 );
               }}
-              onInlineRewrite={async ({ selectedText, instruction, noteRelPath }) => {
+              onInlineRewrite={async ({
+                selectedText,
+                instruction,
+                noteRelPath,
+                diffLevel,
+                scope,
+                targetLanguage,
+              }) => {
                 const enabledExternal = providers.find(
                   (p) => p.available && p.configured && p.id !== "local-hybrid",
                 );
@@ -1662,6 +1933,9 @@ export default function CortexMdPage() {
                     noteRelPath,
                     selectedText,
                     instruction,
+                    diffLevel,
+                    scope,
+                    targetLanguage,
                     providerId: (enabledExternal?.id || "local-hybrid") as ProviderId,
                   }),
                 });
@@ -1672,6 +1946,8 @@ export default function CortexMdPage() {
                 return {
                   replacementText: data.replacementText,
                   diffPreview: data.diffPreview,
+                  diffLevel: data.diffLevel,
+                  providerUsed: data.providerUsed,
                   fallbackWarning: data.fallbackWarning,
                 };
               }}
@@ -2333,6 +2609,122 @@ export default function CortexMdPage() {
         }}
       />
 
+      <WritingStudioModal
+        open={writingStudioOpen}
+        prompts={writingPrompts}
+        profile={writingProfile}
+        onClose={() => setWritingStudioOpen(false)}
+        onCreatePrompt={async (input) => {
+          const res = await fetch("/api/writing/prompts", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-csrf-token": csrfToken,
+            },
+            body: JSON.stringify({
+              workspaceSlug: activeWorkspaceSlug,
+              ...input,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.prompt) {
+              setWritingPrompts((prev) => [data.prompt, ...prev]);
+              notify(`Saved custom prompt "${data.prompt.name}"`);
+            }
+          }
+        }}
+        onUpdatePrompt={async (id, patch) => {
+          const res = await fetch("/api/writing/prompts", {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/json",
+              "x-csrf-token": csrfToken,
+            },
+            body: JSON.stringify({
+              workspaceSlug: activeWorkspaceSlug,
+              id,
+              ...patch,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.prompt) {
+              setWritingPrompts((prev) =>
+                prev.map((p) => (p.id === id ? data.prompt : p)),
+              );
+            }
+          }
+        }}
+        onDeletePrompt={async (id) => {
+          const res = await fetch(
+            `/api/writing/prompts?workspaceSlug=${encodeURIComponent(activeWorkspaceSlug)}&id=${encodeURIComponent(id)}`,
+            {
+              method: "DELETE",
+              headers: { "x-csrf-token": csrfToken },
+            },
+          );
+          if (res.ok) {
+            setWritingPrompts((prev) => prev.filter((p) => p.id !== id));
+            notify("Deleted custom prompt");
+          }
+        }}
+        onSaveProfile={async (patch) => {
+          const res = await fetch("/api/writing/profile", {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/json",
+              "x-csrf-token": csrfToken,
+            },
+            body: JSON.stringify({
+              workspaceSlug: activeWorkspaceSlug,
+              ...patch,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            setWritingProfile(data.profile || null);
+            notify("Updated workspace style guide & writing memory");
+          }
+        }}
+      />
+
+      <ZenDriveExportModal
+        open={driveExportModal.open}
+        initialTab={driveExportModal.tab}
+        workspaceSlug={activeWorkspaceSlug}
+        activeNote={activeNote}
+        draftContent={draftContent}
+        typography={typography}
+        theme={resolvedTheme}
+        csrfToken={csrfToken}
+        noteGDriveLink={activeNote ? gdriveLinks[activeNote.id] || null : null}
+        onClose={() => setDriveExportModal((prev) => ({ ...prev, open: false }))}
+        onToast={notify}
+        onSyncCompleted={async (res) => {
+          if (res.action === "unlink" && activeNote) {
+            setGdriveLinks((prev) => {
+              const next = { ...prev };
+              delete next[activeNote.id];
+              return next;
+            });
+            return;
+          }
+          if (res.link) {
+            const link = res.link;
+            setGdriveLinks((prev) => ({ ...prev, [link.noteId]: link }));
+          }
+          if (res.action === "pull" && activeNote) {
+            await openNote(activeNote.id);
+            await loadWorkspaceData(activeWorkspaceSlug);
+          } else if (res.action === "import" && res.noteId) {
+            await loadWorkspaceData(activeWorkspaceSlug);
+            await openNote(res.noteId);
+            setDriveExportModal((prev) => ({ ...prev, open: false }));
+          }
+        }}
+      />
+
       {toast && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 rounded-full border border-emerald-500/40 bg-zinc-950/95 px-4 py-2 text-xs text-emerald-300 shadow-2xl flex items-center gap-2">
           <Sparkles className="w-3.5 h-3.5" />
@@ -2342,3 +2734,4 @@ export default function CortexMdPage() {
     </div>
   );
 }
+

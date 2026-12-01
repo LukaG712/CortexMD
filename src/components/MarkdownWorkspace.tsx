@@ -5,25 +5,31 @@ import { marked, Renderer } from "marked";
 import {
   AlertTriangle,
   Bold,
+  BookOpen,
   Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Code,
   Columns2,
   Copy,
+  Download,
   Eye,
-  FileCode2,
+  Feather,
   Heading1,
   Heading2,
   History,
+  Italic,
   Link2,
   ListTree,
+  MoreHorizontal,
   Network,
   Paperclip,
   Pencil,
   Pin,
   Plus,
+  Quote,
   RotateCcw,
   Save,
   SlidersHorizontal,
@@ -34,12 +40,17 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { InlineDiffReview } from "./InlineDiffReview";
 import { KnowledgeGraph } from "./KnowledgeGraph";
+import { getZenFontOption } from "@/lib/fonts";
+import { computeWritingMetrics } from "@/lib/prose-diff";
 import { renderMathExpressions, renderMermaidToSvg } from "@/lib/render-rich";
 import {
   BacklinkItem,
   ConflictState,
   CortexQueryResultItem,
+  DiffGranularity,
+  GDriveSyncLinkItem,
   GraphData,
   HeadingItem,
   NoteDetail,
@@ -49,11 +60,16 @@ import {
   TransclusionEntry,
   UnlinkedMentionItem,
   VersionItem,
+  WritingProfileItem,
+  WritingPromptItem,
+  ZenTypographySettings,
 } from "@/lib/types";
 
 interface InlineRewriteResult {
   replacementText: string;
   diffPreview: string;
+  diffLevel?: DiffGranularity;
+  providerUsed?: string;
   fallbackWarning?: string;
 }
 
@@ -77,6 +93,10 @@ interface MarkdownWorkspaceProps {
   queryResults?: Record<string, CortexQueryResultItem>;
   highlightLines: { start: number; end: number } | null;
   conflict: ConflictState | null;
+  typography: ZenTypographySettings;
+  writingPrompts: WritingPromptItem[];
+  writingProfile: WritingProfileItem | null;
+  noteGDriveLink: GDriveSyncLinkItem | null;
   onClearHighlight: () => void;
   onSelectTab: (noteId: string) => void;
   onCloseTab: (noteId: string) => void;
@@ -90,6 +110,9 @@ interface MarkdownWorkspaceProps {
     selectedText: string;
     instruction: string;
     noteRelPath: string;
+    diffLevel?: DiffGranularity;
+    scope?: "selection" | "document";
+    targetLanguage?: string;
   }) => Promise<InlineRewriteResult>;
   onUploadAttachment: (file: File) => Promise<string | null>;
   onOpenNoteById: (noteId: string, line?: number) => void;
@@ -102,6 +125,8 @@ interface MarkdownWorkspaceProps {
   ) => void;
   onToggleCheckboxLine: (lineNumber: number) => Promise<void>;
   onAskAiAboutNote: () => void;
+  onOpenWritingStudio: () => void;
+  onOpenDriveExport: (tab?: "export" | "gdrive") => void;
 }
 
 function escapeHtml(text: string): string {
@@ -420,6 +445,10 @@ export function MarkdownWorkspace({
   queryResults = {},
   highlightLines,
   conflict,
+  typography,
+  writingPrompts,
+  writingProfile,
+  noteGDriveLink,
   onClearHighlight,
   onSelectTab,
   onCloseTab,
@@ -438,47 +467,60 @@ export function MarkdownWorkspace({
   onResolveConflict,
   onToggleCheckboxLine,
   onAskAiAboutNote,
+  onOpenWritingStudio,
+  onOpenDriveExport,
 }: MarkdownWorkspaceProps) {
-  const [viewMode, setViewMode] = useState<"split" | "edit" | "preview" | "graph">(
-    "split",
+  const [viewMode, setViewMode] = useState<"zen" | "split" | "preview" | "graph">(
+    "zen",
   );
   const [inspectorTab, setInspectorTab] = useState<
     "backlinks" | "mentions" | "related" | "outline" | "history" | null
-  >("backlinks");
+  >(null);
   const [newTagInput, setNewTagInput] = useState("");
   const [wikiQuery, setWikiQuery] = useState<string | null>(null);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<VersionItem | null>(null);
 
-  // Item 4: Editor gutter, cursor line & YAML fold
-  const [frontmatterFolded, setFrontmatterFolded] = useState(false);
+  // Zen Editor defaults: clean prose first, frontmatter folded & expandable
+  const [frontmatterFolded, setFrontmatterFolded] = useState(true);
   const [activeCursorLine, setActiveCursorLine] = useState(1);
 
-  // Item 8: Typed YAML Properties Grid
+  // Expandable Properties / Metadata Drawer
   const [propsExpanded, setPropsExpanded] = useState(false);
   const [newPropKey, setNewPropKey] = useState("");
   const [newPropVal, setNewPropVal] = useState("");
+  const [aiMenuOpen, setAiMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
-  // Item 5: Inline Rename / Move UI
+  // Inline Rename / Move UI
   const [renamingOpen, setRenamingOpen] = useState(false);
   const [renamePathInput, setRenamePathInput] = useState("");
   const [renamingBusy, setRenamingBusy] = useState(false);
   const [renameError, setRenameError] = useState("");
 
-  // Item 3: Inline AI Rewrite (Ctrl+I)
+  // Floating Selection Toolbar State (Zen Editor signature interaction)
+  const [selectionInfo, setSelectionInfo] = useState<{
+    start: number;
+    end: number;
+    text: string;
+  } | null>(null);
+  const [floatingAiPrompt, setFloatingAiPrompt] = useState("");
+
+  // Inline Tracked-Changes AI Diff Review State
   const [rewriteOpen, setRewriteOpen] = useState(false);
   const [rewriteRange, setRewriteRange] = useState<{
     start: number;
     end: number;
     selectedText: string;
+    scope: "selection" | "document";
   } | null>(null);
-  const [rewriteInstruction, setRewriteInstruction] = useState("Make concise and tighten wording");
+  const [rewriteInstruction, setRewriteInstruction] = useState("Proofread and polish clarity");
   const [rewriteResult, setRewriteResult] = useState<InlineRewriteResult | null>(null);
   const [rewriteLoading, setRewriteLoading] = useState(false);
   const [rewriteError, setRewriteError] = useState("");
 
-  // Item 19: Hover WikiLink Preview Popover
+  // Hover WikiLink Preview Popover
   const [hoveredWikiPreview, setHoveredWikiPreview] = useState<{
     title: string;
     relPath: string;
@@ -489,34 +531,21 @@ export function MarkdownWorkspace({
     y: number;
   } | null>(null);
 
-  // Item 24: Per-hunk 3-way conflict resolution choices
+  // Per-hunk 3-way conflict resolution choices
   const [hunkChoices, setHunkChoices] = useState<
     Record<number, "local" | "server" | "both">
   >({});
 
-  // Pentagram editorial typography mode (serif headings + 68ch measure)
-  const [editorialTypography, setEditorialTypography] = useState(false);
+  // Live writing metrics + glossary terminology audit
+  const writingMetrics = useMemo(
+    () => computeWritingMetrics(draftContent, writingProfile?.glossary || []),
+    [draftContent, writingProfile?.glossary],
+  );
 
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem("cortexmd_editorial_typo_v1");
-      if (saved === "true") setEditorialTypography(true);
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
-  function toggleEditorialTypography() {
-    setEditorialTypography((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem("cortexmd_editorial_typo_v1", next ? "true" : "false");
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }
+  const pinnedPrompts = useMemo(
+    () => writingPrompts.filter((p) => p.isPinned).slice(0, 5),
+    [writingPrompts],
+  );
 
   const mergeHunks = useMemo(() => {
     if (!conflict) return [];
@@ -570,6 +599,10 @@ export function MarkdownWorkspace({
     setRenameError("");
     setRewriteOpen(false);
     setRewriteResult(null);
+    setRewriteRange(null);
+    setSelectionInfo(null);
+    setAiMenuOpen(false);
+    setMoreMenuOpen(false);
   }, [activeNote?.id]);
 
   // Focus editor cursor when citation highlight changes
@@ -594,6 +627,69 @@ export function MarkdownWorkspace({
     setActiveCursorLine(highlightLines.start);
   }, [highlightLines, activeNote?.id]);
 
+  function syncSelectionInfo(ta: HTMLTextAreaElement) {
+    const baseOffset = frontmatterFolded && fmSplit ? fmSplit.rawFmWithNewline.length : 0;
+    if (ta.selectionStart !== ta.selectionEnd) {
+      const start = baseOffset + ta.selectionStart;
+      const end = baseOffset + ta.selectionEnd;
+      const text = draftContent.slice(start, end);
+      if (text.trim().length > 0) {
+        setSelectionInfo({ start, end, text });
+        return;
+      }
+    }
+    setSelectionInfo(null);
+  }
+
+  async function triggerAiRewriteOnRange(
+    range: { start: number; end: number; selectedText: string; scope: "selection" | "document" },
+    instruction: string,
+    targetLanguage?: string,
+    diffLevel?: DiffGranularity,
+  ) {
+    if (!activeNote || !onInlineRewrite || !range.selectedText.trim()) return;
+    setAiMenuOpen(false);
+    setSelectionInfo(null);
+    setRewriteOpen(false);
+    setRewriteRange(range);
+    setRewriteInstruction(instruction);
+    setRewriteLoading(true);
+    setRewriteError("");
+    try {
+      const result = await onInlineRewrite({
+        selectedText: range.selectedText,
+        instruction,
+        noteRelPath: activeNote.relPath,
+        scope: range.scope,
+        targetLanguage,
+        diffLevel: diffLevel || writingProfile?.defaultDiffLevel || "word",
+      });
+      setRewriteResult(result);
+    } catch (err) {
+      setRewriteError(err instanceof Error ? err.message : "AI rewrite failed");
+      setRewriteOpen(true);
+    } finally {
+      setRewriteLoading(false);
+    }
+  }
+
+  async function triggerDocumentRewrite(instruction: string, targetLanguage?: string) {
+    if (!activeNote) return;
+    const bodyStart = fmSplit ? fmSplit.rawFmWithNewline.length : 0;
+    const bodyText = draftContent.slice(bodyStart);
+    if (!bodyText.trim()) return;
+    await triggerAiRewriteOnRange(
+      {
+        start: bodyStart,
+        end: draftContent.length,
+        selectedText: bodyText,
+        scope: "document",
+      },
+      instruction,
+      targetLanguage,
+    );
+  }
+
   function openInlineRewriteFromCursor() {
     if (!activeNote) return;
     const ta = editorRef.current;
@@ -601,6 +697,7 @@ export function MarkdownWorkspace({
 
     let start = 0;
     let end = 0;
+    let scope: "selection" | "document" = "selection";
     if (ta) {
       if (ta.selectionStart !== ta.selectionEnd) {
         start = baseOffset + ta.selectionStart;
@@ -614,22 +711,30 @@ export function MarkdownWorkspace({
         end = lineEnd;
       }
     } else {
-      start = 0;
+      start = fmSplit ? fmSplit.rawFmWithNewline.length : 0;
       end = draftContent.length;
+      scope = "document";
     }
 
     const snippet = draftContent.slice(start, end);
     if (!snippet.trim()) {
-      setRewriteError("Place cursor on a non-empty line or select text first.");
-      setRewriteRange({ start, end, selectedText: snippet });
+      const bodyStart = fmSplit ? fmSplit.rawFmWithNewline.length : 0;
+      const bodyText = draftContent.slice(bodyStart);
+      setRewriteError("");
       setRewriteResult(null);
+      setRewriteRange({
+        start: bodyStart,
+        end: draftContent.length,
+        selectedText: bodyText,
+        scope: "document",
+      });
       setRewriteOpen(true);
       return;
     }
 
     setRewriteError("");
     setRewriteResult(null);
-    setRewriteRange({ start, end, selectedText: snippet });
+    setRewriteRange({ start, end, selectedText: snippet, scope });
     setRewriteOpen(true);
   }
 
@@ -640,7 +745,7 @@ export function MarkdownWorkspace({
         e.preventDefault();
         if (activeNote) onSaveNow();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "i") {
-        if (activeNote && (viewMode === "edit" || viewMode === "split")) {
+        if (activeNote && (viewMode === "zen" || viewMode === "split")) {
           e.preventDefault();
           openInlineRewriteFromCursor();
         }
@@ -921,7 +1026,11 @@ export function MarkdownWorkspace({
     }
   }
 
-  async function runInlineRewrite(customInstruction?: string) {
+  async function runInlineRewrite(
+    customInstruction?: string,
+    targetLanguage?: string,
+    diffLevel?: DiffGranularity,
+  ) {
     if (!activeNote || !rewriteRange || !onInlineRewrite) return;
     if (!rewriteRange.selectedText.trim()) return;
     const instruction = (customInstruction ?? rewriteInstruction).trim() || "Polish clarity";
@@ -933,8 +1042,12 @@ export function MarkdownWorkspace({
         selectedText: rewriteRange.selectedText,
         instruction,
         noteRelPath: activeNote.relPath,
+        scope: rewriteRange.scope,
+        targetLanguage,
+        diffLevel: diffLevel || writingProfile?.defaultDiffLevel || "word",
       });
       setRewriteResult(result);
+      setRewriteOpen(false);
     } catch (err) {
       setRewriteError(err instanceof Error ? err.message : "Inline rewrite failed");
     } finally {
@@ -942,16 +1055,23 @@ export function MarkdownWorkspace({
     }
   }
 
-  function applyInlineRewrite() {
-    if (!rewriteRange || !rewriteResult) return;
+  function applyResolvedRewrite(resolvedText: string) {
+    if (!rewriteRange) return;
     const nextFull =
       draftContent.slice(0, rewriteRange.start) +
-      rewriteResult.replacementText +
+      resolvedText +
       draftContent.slice(rewriteRange.end);
     onChangeDraft(nextFull);
     setRewriteOpen(false);
     setRewriteResult(null);
     setRewriteRange(null);
+  }
+
+  function discardRewrite() {
+    setRewriteOpen(false);
+    setRewriteResult(null);
+    setRewriteRange(null);
+    setRewriteError("");
   }
 
   const wikiSuggestions = useMemo(() => {
@@ -998,43 +1118,60 @@ export function MarkdownWorkspace({
       .slice(Math.max(0, highlightLines.start - 1), highlightLines.end)
       .join("\n");
 
+  const activeFont = getZenFontOption(typography.fontFamily);
+  const editorFontClass = activeFont.className;
+
+  const editorMeasureStyle =
+    typography.measure === "narrow"
+      ? "60ch"
+      : typography.measure === "medium"
+        ? "72ch"
+        : typography.measure === "wide"
+          ? "88ch"
+          : "100%";
+
+  const lineHeightPx = Math.round(typography.fontSize * typography.lineHeight * 100) / 100;
+  const activeDiffReview = Boolean(rewriteRange && rewriteResult);
+
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0b0b0e]">
-      {/* Open Tabs Bar */}
-      <div className="flex items-center gap-1 px-2 pt-1.5 bg-[#09090b] border-b border-zinc-800/80 overflow-x-auto shrink-0">
-        {openTabs.map((tab) => {
-          const isCurrent = tab.id === activeNote.id;
-          return (
-            <div
-              key={tab.id}
-              onClick={() => onSelectTab(tab.id)}
-              className={`group flex items-center gap-2 px-3 py-1.5 rounded-t-lg text-xs border-x border-t cursor-pointer shrink-0 max-w-[190px] ${
-                isCurrent
-                  ? "bg-[#0b0b0e] border-zinc-800 text-zinc-100 font-medium"
-                  : "bg-zinc-950/60 border-transparent text-zinc-500 hover:text-zinc-300"
-              }`}
-            >
-              <span className="truncate">{tab.title}</span>
-              {isCurrent && dirty && (
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
-              )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCloseTab(tab.id);
-                }}
-                className="opacity-60 hover:opacity-100 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+      {/* Compact Document Tabs Bar (only shown when > 1 tab open for minimalist Zen calm) */}
+      {openTabs.length > 1 && (
+        <div className="flex items-center gap-1 px-3 pt-1.5 bg-[#09090b] border-b border-zinc-800/70 overflow-x-auto shrink-0">
+          {openTabs.map((tab) => {
+            const isCurrent = tab.id === activeNote.id;
+            return (
+              <div
+                key={tab.id}
+                onClick={() => onSelectTab(tab.id)}
+                className={`group flex items-center gap-2 px-3 py-1 rounded-t-lg text-xs border-x border-t cursor-pointer shrink-0 max-w-[190px] transition ${
+                  isCurrent
+                    ? "bg-[#0b0b0e] border-zinc-800 text-zinc-100 font-medium"
+                    : "bg-transparent border-transparent text-zinc-500 hover:text-zinc-300"
+                }`}
               >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          );
-        })}
-      </div>
+                <span className="truncate">{tab.title}</span>
+                {isCurrent && dirty && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseTab(tab.id);
+                  }}
+                  className="opacity-50 hover:opacity-100 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Note Header: Breadcrumb + Mode Switcher + Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-zinc-800/80 bg-[#0f0f13] shrink-0">
+      {/* Minimalist Zen Document Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b border-zinc-800/60 bg-[#0b0b0e] shrink-0">
         <div className="flex items-center gap-2 min-w-0 text-xs flex-wrap">
           {renamingOpen ? (
             <form
@@ -1066,7 +1203,7 @@ export function MarkdownWorkspace({
                 disabled={renamingBusy}
                 className="px-2 py-0.5 rounded bg-emerald-600 text-zinc-950 font-semibold text-[11px] hover:bg-emerald-500 disabled:opacity-60 cursor-pointer"
               >
-                {renamingBusy ? "Renaming..." : "Save Path"}
+                {renamingBusy ? "Renaming..." : "Save"}
               </button>
               <button
                 type="button"
@@ -1084,61 +1221,57 @@ export function MarkdownWorkspace({
             </form>
           ) : (
             <>
-              <span className="font-mono text-zinc-500 truncate">
-                {workspaceSlug}/{activeNote.relPath}
-              </span>
-              {onRenameNote && (
-                <button
-                  type="button"
-                  title="Rename or move note (auto-refactors backlinks)"
-                  onClick={() => {
-                    setRenamePathInput(activeNote.relPath);
-                    setRenameError("");
-                    setRenamingOpen(true);
-                  }}
-                  className="p-1 text-zinc-500 hover:text-emerald-300 cursor-pointer"
-                >
-                  <Pencil className="w-3 h-3" />
-                </button>
-              )}
               <button
                 type="button"
-                title="Copy relative file path"
                 onClick={() => {
-                  navigator.clipboard?.writeText(activeNote.relPath).catch(() => {});
-                  setCopiedPath(true);
-                  setTimeout(() => setCopiedPath(false), 1200);
+                  if (!onRenameNote) return;
+                  setRenamePathInput(activeNote.relPath);
+                  setRenameError("");
+                  setRenamingOpen(true);
                 }}
-                className="p-1 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                title={`${workspaceSlug}/${activeNote.relPath} — click to rename`}
+                className="group inline-flex items-center gap-1.5 text-zinc-200 hover:text-white font-medium truncate max-w-[260px] cursor-pointer"
               >
-                {copiedPath ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                <span className="truncate">{activeNote.title}</span>
+                {onRenameNote && (
+                  <Pencil className="w-3 h-3 text-zinc-600 opacity-0 group-hover:opacity-100 transition shrink-0" />
+                )}
               </button>
+
+              <span className="text-[11px] text-zinc-500">
+                {saving
+                  ? "Saving…"
+                  : dirty
+                    ? "Unsaved"
+                    : lastSavedAt
+                      ? "Saved"
+                      : "Synced"}
+              </span>
+
+              {noteGDriveLink && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDriveExport("gdrive")}
+                  title={`Linked to Google Doc: ${noteGDriveLink.gdriveName}`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[10px] hover:bg-emerald-500/15 cursor-pointer"
+                >
+                  <Cloud className="w-3 h-3" />
+                  <span className="hidden sm:inline">Docs Synced</span>
+                </button>
+              )}
             </>
           )}
-          <span className="hidden sm:inline text-zinc-600">•</span>
-          <span className="hidden sm:inline text-zinc-400">
-            {activeNote.wordCount} words
-          </span>
-          <span className="hidden md:inline text-zinc-600">•</span>
-          <span className="hidden md:inline text-[11px] text-zinc-500">
-            {saving
-              ? "Saving..."
-              : dirty
-                ? "Unsaved draft"
-                : lastSavedAt
-                  ? `Saved ${new Date(lastSavedAt).toLocaleTimeString()}`
-                  : "Synced"}
-          </span>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+        <div className="flex items-center gap-1.5 flex-wrap relative">
+          {/* Calm View Mode Switcher */}
+          <div className="inline-flex rounded-lg border border-zinc-800/90 bg-zinc-950 p-0.5 text-[11px]">
             {(
               [
+                { id: "zen", label: "Write", icon: Feather },
                 { id: "split", label: "Split", icon: Columns2 },
-                { id: "edit", label: "Markdown", icon: FileCode2 },
-                { id: "preview", label: "Preview", icon: Eye },
-                { id: "graph", label: "Local Graph", icon: Network },
+                { id: "preview", label: "Read", icon: Eye },
+                { id: "graph", label: "Graph", icon: Network },
               ] as const
             ).map((m) => {
               const Icon = m.icon;
@@ -1159,219 +1292,336 @@ export function MarkdownWorkspace({
               );
             })}
           </div>
+
+          {/* Zen AI Edit Dropdown (Proofread / Tighten / Translate / Custom Prompts) */}
+          <div className="relative">
+            <button
+              type="button"
+              disabled={rewriteLoading}
+              onClick={() => {
+                setAiMenuOpen((v) => !v);
+                setMoreMenuOpen(false);
+              }}
+              className="framer-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium border border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer disabled:opacity-50"
+              title="Run AI writing pass with inline tracked-changes diff (Ctrl+I)"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              <span>{rewriteLoading ? "Editing…" : "AI Edit"}</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {aiMenuOpen && (
+              <div className="absolute right-0 mt-1.5 z-40 w-72 rounded-xl border border-zinc-800 bg-[#111114] shadow-2xl p-1.5 text-xs space-y-1">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Run on Document (Tracked Diff)
+                </div>
+                <div className="max-h-64 overflow-y-auto space-y-0.5">
+                  {writingPrompts.slice(0, 12).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        triggerDocumentRewrite(p.instruction, p.targetLanguage || undefined)
+                      }
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-zinc-200 font-medium truncate">{p.name}</span>
+                      <span className="text-[10px] text-zinc-500 uppercase shrink-0">
+                        {p.category}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <div className="border-t border-zinc-800 pt-1 mt-1 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiMenuOpen(false);
+                      openInlineRewriteFromCursor();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800/80 text-emerald-300 flex items-center justify-between cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Custom AI Instruction…
+                    </span>
+                    <kbd className="text-[10px] font-mono text-zinc-500">Ctrl+I</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiMenuOpen(false);
+                      onOpenWritingStudio();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800/80 text-zinc-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-zinc-400" />
+                    Customize Prompts &amp; Style Memory…
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiMenuOpen(false);
+                      onAskAiAboutNote();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800/80 text-zinc-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+                    Chat with AI about this note
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Export / Google Drive Sync */}
           <button
             type="button"
-            onClick={toggleEditorialTypography}
-            title="Toggle Pentagram Editorial Serif Typography"
-            aria-pressed={editorialTypography}
-            className={`framer-press inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-serif transition cursor-pointer ${
-              editorialTypography
-                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 font-semibold"
-                : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
-            }`}
+            onClick={() => onOpenDriveExport("export")}
+            title="Export (DOCX, PDF, HTML) or Sync with Google Docs"
+            className="framer-press inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs border border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800 transition cursor-pointer"
           >
-            <span>Aa</span>
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">Export / Docs</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSaveNow()}
-            title="Save (Ctrl+S)"
-            className={`framer-press inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium border transition cursor-pointer ${
-              dirty
-                ? "bg-emerald-600 text-zinc-950 border-emerald-500 hover:bg-emerald-500"
-                : "bg-zinc-900 text-zinc-300 border-zinc-800 hover:bg-zinc-800"
-            }`}
-          >
-            <Save className="w-3.5 h-3.5" />
-            Save
-          </button>
+          {dirty && (
+            <button
+              type="button"
+              onClick={() => onSaveNow()}
+              title="Save (Ctrl+S)"
+              className="framer-press inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold bg-emerald-600 text-zinc-950 hover:bg-emerald-500 transition cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={onAskAiAboutNote}
-            title="Ask AI grounded in this note"
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs border border-blue-500/30 bg-blue-500/10 text-blue-300 hover:bg-blue-500/20 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Ask AI</span>
-          </button>
+          {/* Secondary Document Actions Overflow Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen((v) => !v);
+                setAiMenuOpen(false);
+              }}
+              title="Document properties, formatting & actions"
+              className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
 
-          <button
-            type="button"
-            onClick={onToggleFavorite}
-            title="Toggle Favorite"
-            className={`p-1.5 rounded-lg border cursor-pointer ${
-              activeNote.isFavorite
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-400"
-                : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            <Star className="w-3.5 h-3.5" />
-          </button>
+            {moreMenuOpen && (
+              <div className="absolute right-0 mt-1.5 z-40 w-56 rounded-xl border border-zinc-800 bg-[#111114] shadow-2xl p-1.5 text-xs space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPropsExpanded((v) => !v);
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400" />
+                    Tags &amp; Properties
+                  </span>
+                  <span className="text-[10px] text-zinc-500">
+                    {parsedTags.length + parsedProperties.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fileInputRef.current?.click();
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                >
+                  <Paperclip className="w-3.5 h-3.5 text-zinc-400" />
+                  Attach Image / File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(activeNote.relPath).catch(() => {});
+                    setCopiedPath(true);
+                    setTimeout(() => setCopiedPath(false), 1200);
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                >
+                  {copiedPath ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                  )}
+                  Copy File Path
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleFavorite();
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 ${
+                      activeNote.isFavorite ? "text-amber-400" : "text-zinc-400"
+                    }`}
+                  />
+                  {activeNote.isFavorite ? "Remove Star" : "Star Document"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTogglePin();
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                >
+                  <Pin
+                    className={`w-3.5 h-3.5 ${
+                      activeNote.isPinned ? "text-emerald-400" : "text-zinc-400"
+                    }`}
+                  />
+                  {activeNote.isPinned ? "Unpin Document" : "Pin to Top"}
+                </button>
+                <div className="border-t border-zinc-800 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTrashNote();
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-500/15 text-rose-400 flex items-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Move to Trash
+                </button>
+              </div>
+            )}
+          </div>
 
-          <button
-            type="button"
-            onClick={onTogglePin}
-            title="Toggle Pin"
-            className={`p-1.5 rounded-lg border cursor-pointer ${
-              activeNote.isPinned
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
-                : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            <Pin className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onTrashNote}
-            title="Move to Trash"
-            className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-rose-400 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              const embed = await onUploadAttachment(f);
+              if (embed) insertAtCursor(`\n${embed}\n`);
+              e.target.value = "";
+            }}
+          />
         </div>
       </div>
 
-      {/* Properties / Tags + Quick Formatting Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 border-b border-zinc-800/60 bg-[#0b0b0e] text-xs shrink-0">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[11px] font-medium text-zinc-300">
-            type: {activeNote.objectType}
-          </span>
-          {parsedTags.map((tag) => (
-            <span
-              key={tag}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px]"
-            >
-              <Tag className="w-2.5 h-2.5" />
-              {tag}
+      {/* Expandable Tags, Formatting & YAML Properties Drawer (Hidden by default for Zen calm) */}
+      {propsExpanded && (
+        <div className="px-5 py-3 border-b border-zinc-800/70 bg-[#0d0d11] text-xs space-y-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[11px] font-medium text-zinc-300">
+                type: {activeNote.objectType}
+              </span>
+              {parsedTags.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px]"
+                >
+                  <Tag className="w-2.5 h-2.5" />
+                  {tag}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeDraft(upsertTagInMarkdown(draftContent, undefined, tag))
+                    }
+                    className="hover:text-white cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              ))}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newTagInput.trim()) return;
+                  onChangeDraft(upsertTagInMarkdown(draftContent, newTagInput));
+                  setNewTagInput("");
+                }}
+                className="inline-flex items-center"
+              >
+                <input
+                  value={newTagInput}
+                  onChange={(e) => setNewTagInput(e.target.value)}
+                  placeholder="+ tag"
+                  className="w-20 focus:w-28 transition-all bg-zinc-950 border border-zinc-800 rounded-md px-2 py-0.5 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500"
+                />
+              </form>
+            </div>
+
+            <div className="flex items-center gap-1 text-zinc-400">
               <button
                 type="button"
-                onClick={() => onChangeDraft(upsertTagInMarkdown(draftContent, undefined, tag))}
-                className="hover:text-white cursor-pointer"
+                title="Heading 1"
+                onClick={() => insertAtCursor("# ")}
+                className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
               >
-                <X className="w-2.5 h-2.5" />
+                <Heading1 className="w-3.5 h-3.5" />
               </button>
-            </span>
-          ))}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!newTagInput.trim()) return;
-              onChangeDraft(upsertTagInMarkdown(draftContent, newTagInput));
-              setNewTagInput("");
-            }}
-            className="inline-flex items-center"
-          >
-            <input
-              value={newTagInput}
-              onChange={(e) => setNewTagInput(e.target.value)}
-              placeholder="+ tag"
-              className="w-20 focus:w-28 transition-all bg-zinc-950 border border-zinc-800 rounded-md px-2 py-0.5 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500"
-            />
-          </form>
-          <button
-            type="button"
-            onClick={() => setPropsExpanded((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] cursor-pointer ${
-              propsExpanded
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            <SlidersHorizontal className="w-2.5 h-2.5" />
-            Properties ({parsedProperties.length})
-          </button>
-        </div>
-
-        {(viewMode === "edit" || viewMode === "split") && (
-          <div className="flex items-center gap-1 text-zinc-400">
-            <button
-              type="button"
-              title="Heading 1"
-              onClick={() => insertAtCursor("# ")}
-              className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
-            >
-              <Heading1 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Heading 2"
-              onClick={() => insertAtCursor("## ")}
-              className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
-            >
-              <Heading2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Bold"
-              onClick={() => insertAtCursor("**", "**")}
-              className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
-            >
-              <Bold className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Code block"
-              onClick={() => insertAtCursor("```\n", "\n```")}
-              className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
-            >
-              <Code className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Task checkbox"
-              onClick={() => insertAtCursor("- [ ] ")}
-              className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
-            >
-              <CheckSquare className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Insert WikiLink"
-              onClick={() => insertAtCursor("[[", "]]")}
-              className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
-            >
-              <Link2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Upload image or file attachment"
-              onClick={() => fileInputRef.current?.click()}
-              className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
-            >
-              <Paperclip className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="AI Inline Rewrite (Ctrl+I)"
-              onClick={openInlineRewriteFromCursor}
-              className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-blue-500/10 border border-blue-500/30 text-blue-300 hover:bg-blue-500/20 text-[11px] font-medium cursor-pointer ml-1"
-            >
-              <Wand2 className="w-3 h-3" />
-              <span className="hidden xl:inline">AI Rewrite</span>
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              className="hidden"
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                if (!f) return;
-                const embed = await onUploadAttachment(f);
-                if (embed) insertAtCursor(`\n${embed}\n`);
-                e.target.value = "";
-              }}
-            />
+              <button
+                type="button"
+                title="Heading 2"
+                onClick={() => insertAtCursor("## ")}
+                className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+              >
+                <Heading2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Bold"
+                onClick={() => insertAtCursor("**", "**")}
+                className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+              >
+                <Bold className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Italic"
+                onClick={() => insertAtCursor("*", "*")}
+                className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+              >
+                <Italic className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Code block"
+                onClick={() => insertAtCursor("```\n", "\n```")}
+                className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+              >
+                <Code className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Task checkbox"
+                onClick={() => insertAtCursor("- [ ] ")}
+                className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Insert WikiLink"
+                onClick={() => insertAtCursor("[[", "]]")}
+                className="p-1 rounded hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-        )}
-      </div>
 
-      {/* Item 8: Typed YAML Properties Grid */}
-      {propsExpanded && (
-        <div className="px-4 py-2.5 border-b border-zinc-800/70 bg-[#0d0d11] text-xs space-y-2 shrink-0">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {parsedProperties.map((prop) => {
               const kLower = prop.key.toLowerCase();
@@ -1387,18 +1637,40 @@ export function MarkdownWorkspace({
                     <select
                       value={prop.value}
                       onChange={(e) =>
-                        onChangeDraft(upsertFrontmatterProperty(draftContent, prop.key, e.target.value))
+                        onChangeDraft(
+                          upsertFrontmatterProperty(draftContent, prop.key, e.target.value),
+                        )
                       }
                       className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-[11px] text-zinc-100 focus:outline-none"
                     >
-                      {["note", "daily", "project", "concept", "person", "server", "research", "snippet"].map(
-                        (opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ),
-                      )}
-                      {!["note", "daily", "project", "concept", "person", "server", "research", "snippet"].includes(prop.value) && (
+                      {[
+                        "note",
+                        "essay",
+                        "memo",
+                        "prd",
+                        "article",
+                        "email",
+                        "daily",
+                        "project",
+                        "meeting",
+                        "literature",
+                      ].map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                      {![
+                        "note",
+                        "essay",
+                        "memo",
+                        "prd",
+                        "article",
+                        "email",
+                        "daily",
+                        "project",
+                        "meeting",
+                        "literature",
+                      ].includes(prop.value) && (
                         <option value={prop.value}>{prop.value}</option>
                       )}
                     </select>
@@ -1406,17 +1678,18 @@ export function MarkdownWorkspace({
                     <select
                       value={prop.value}
                       onChange={(e) =>
-                        onChangeDraft(upsertFrontmatterProperty(draftContent, prop.key, e.target.value))
+                        onChangeDraft(
+                          upsertFrontmatterProperty(draftContent, prop.key, e.target.value),
+                        )
                       }
                       className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-[11px] text-zinc-100 focus:outline-none"
                     >
-                      {["draft", "active", "review", "blocked", "done", "archived"].map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                      {!["draft", "active", "review", "blocked", "done", "archived"].includes(prop.value) && (
-                        <option value={prop.value}>{prop.value}</option>
+                      {["draft", "active", "review", "blocked", "done", "archived"].map(
+                        (opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ),
                       )}
                     </select>
                   ) : kLower === "date" || kLower === "due" ? (
@@ -1424,7 +1697,9 @@ export function MarkdownWorkspace({
                       type="date"
                       value={/^\d{4}-\d{2}-\d{2}/.test(prop.value) ? prop.value.slice(0, 10) : ""}
                       onChange={(e) =>
-                        onChangeDraft(upsertFrontmatterProperty(draftContent, prop.key, e.target.value))
+                        onChangeDraft(
+                          upsertFrontmatterProperty(draftContent, prop.key, e.target.value),
+                        )
                       }
                       className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-[11px] text-zinc-100 focus:outline-none"
                     />
@@ -1432,7 +1707,9 @@ export function MarkdownWorkspace({
                     <input
                       value={prop.value}
                       onChange={(e) =>
-                        onChangeDraft(upsertFrontmatterProperty(draftContent, prop.key, e.target.value))
+                        onChangeDraft(
+                          upsertFrontmatterProperty(draftContent, prop.key, e.target.value),
+                        )
                       }
                       placeholder={kLower === "url" ? "https://..." : "value"}
                       className="flex-1 bg-transparent text-[11px] text-zinc-100 focus:outline-none"
@@ -1483,6 +1760,13 @@ export function MarkdownWorkspace({
             >
               + Add Property
             </button>
+            <button
+              type="button"
+              onClick={() => setPropsExpanded(false)}
+              className="ml-auto text-[11px] text-zinc-500 hover:text-zinc-300 cursor-pointer"
+            >
+              Hide
+            </button>
           </form>
         </div>
       )}
@@ -1510,9 +1794,28 @@ export function MarkdownWorkspace({
         </div>
       )}
 
-      {/* Main Editor / Preview / Local Graph Body */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {viewMode === "graph" ? (
+      {/* Main Editor / Inline Diff Review / Preview / Local Graph Body */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {activeDiffReview && rewriteRange && rewriteResult ? (
+          <InlineDiffReview
+            originalText={rewriteRange.selectedText}
+            revisedText={rewriteResult.replacementText}
+            instruction={rewriteInstruction}
+            initialGranularity={
+              rewriteResult.diffLevel || writingProfile?.defaultDiffLevel || "word"
+            }
+            typography={typography}
+            scope={rewriteRange.scope}
+            fallbackWarning={rewriteResult.fallbackWarning}
+            providerUsed={rewriteResult.providerUsed}
+            busy={rewriteLoading}
+            onApply={applyResolvedRewrite}
+            onDiscard={discardRewrite}
+            onRetry={async (nextInstruction, nextGranularity) => {
+              await runInlineRewrite(nextInstruction, undefined, nextGranularity);
+            }}
+          />
+        ) : viewMode === "graph" ? (
           <div className="flex-1 min-h-0">
             <KnowledgeGraph
               graph={localGraph}
@@ -1523,92 +1826,232 @@ export function MarkdownWorkspace({
           </div>
         ) : (
           <>
-            {(viewMode === "edit" || viewMode === "split") && (
+            {(viewMode === "zen" || viewMode === "split") && (
               <div
                 className={`relative flex flex-col min-w-0 min-h-0 bg-[#0b0b0e] ${
-                  viewMode === "split" ? "w-1/2 border-r border-zinc-800/80" : "flex-1"
+                  viewMode === "split" ? "w-1/2 border-r border-zinc-800/70" : "flex-1"
                 }`}
               >
+                {/* Floating Selection Toolbar — appears smoothly when text is highlighted */}
+                {selectionInfo && (
+                  <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[94%] zen-floating-bar rounded-xl px-2 py-1.5 flex flex-wrap items-center gap-1 text-[11px] apple-spring">
+                    <div className="flex items-center gap-0.5 pr-1.5 border-r border-zinc-700/60">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertAtCursor("**", "**")}
+                        title="Bold"
+                        className="p-1 rounded hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        <Bold className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertAtCursor("*", "*")}
+                        title="Italic"
+                        className="p-1 rounded hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        <Italic className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertAtCursor("`", "`")}
+                        title="Inline code"
+                        className="p-1 rounded hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        <Code className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertAtCursor("> ")}
+                        title="Quote"
+                        className="p-1 rounded hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        <Quote className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertAtCursor("[[", "]]")}
+                        title="WikiLink"
+                        className="p-1 rounded hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Pinned AI Prompts */}
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {(pinnedPrompts.length > 0
+                        ? pinnedPrompts
+                        : REWRITE_PRESETS.slice(0, 3).map((r, i) => ({
+                            id: `fallback-${i}`,
+                            name: r.label,
+                            instruction: r.instruction,
+                            targetLanguage: "",
+                          }))
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={rewriteLoading}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() =>
+                            triggerAiRewriteOnRange(
+                              {
+                                start: selectionInfo.start,
+                                end: selectionInfo.end,
+                                selectedText: selectionInfo.text,
+                                scope: "selection",
+                              },
+                              p.instruction,
+                              p.targetLanguage || undefined,
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/12 hover:bg-emerald-500/22 text-emerald-300 font-medium transition cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Inline Custom Prompt Input */}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!floatingAiPrompt.trim()) return;
+                        const instr = floatingAiPrompt.trim();
+                        setFloatingAiPrompt("");
+                        triggerAiRewriteOnRange(
+                          {
+                            start: selectionInfo.start,
+                            end: selectionInfo.end,
+                            selectedText: selectionInfo.text,
+                            scope: "selection",
+                          },
+                          instr,
+                        );
+                      }}
+                      className="flex items-center gap-1 pl-1.5 border-l border-zinc-700/60"
+                    >
+                      <input
+                        value={floatingAiPrompt}
+                        onChange={(e) => setFloatingAiPrompt(e.target.value)}
+                        placeholder="Ask AI to edit…"
+                        className="w-32 sm:w-40 bg-zinc-950/90 border border-zinc-700/80 rounded-md px-2 py-0.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
+                      />
+                    </form>
+                  </div>
+                )}
+
                 {fmSplit && frontmatterFolded && (
                   <button
                     type="button"
                     onClick={() => setFrontmatterFolded(false)}
-                    className="flex items-center gap-2 px-4 py-1.5 border-b border-zinc-800/80 bg-zinc-900/60 hover:bg-zinc-900 text-[11px] text-zinc-400 cursor-pointer shrink-0"
+                    className="flex items-center justify-center gap-1.5 px-4 py-1 text-[10px] text-zinc-500 hover:text-zinc-300 transition cursor-pointer shrink-0"
                   >
-                    <ChevronRight className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>
-                      YAML Frontmatter collapsed ({fmSplit.fmLineCount} lines) — Click to expand
-                    </span>
+                    <ChevronRight className="w-3 h-3" />
+                    <span>Show YAML metadata ({fmSplit.fmLineCount} lines)</span>
                   </button>
                 )}
 
                 <div className="flex-1 flex min-h-0 relative overflow-hidden">
-                  {/* Synchronized Line-Number & Fold Gutter */}
-                  <div
-                    ref={gutterRef}
-                    aria-hidden="true"
-                    className="cortex-editor-gutter w-12 shrink-0 bg-[#09090c] border-r border-zinc-800/70 py-4 px-1.5 overflow-hidden text-right text-[11px] text-zinc-600"
-                  >
-                    {editorVisibleValue.split(/\r?\n/).map((lineText, idx) => {
-                      const realLineNum = lineNumberOffset + idx + 1;
-                      const isActive = activeCursorLine === realLineNum;
-                      const isFmStart = !frontmatterFolded && fmSplit && realLineNum === 1;
-                      const isHeading = /^#{1,6}\s+/.test(lineText);
-                      return (
-                        <div
-                          key={realLineNum}
-                          style={{ height: "21.125px", lineHeight: "21.125px" }}
-                          className={`flex items-center justify-end gap-0.5 pr-0.5 rounded-sm ${
-                            isActive ? "bg-zinc-800/70 text-emerald-400 font-semibold" : ""
-                          }`}
-                        >
-                          {isFmStart ? (
-                            <button
-                              type="button"
-                              onClick={() => setFrontmatterFolded(true)}
-                              title="Fold YAML frontmatter"
-                              className="pointer-events-auto text-emerald-400 hover:text-emerald-300 cursor-pointer"
-                            >
-                              <ChevronDown className="w-3 h-3" />
-                            </button>
-                          ) : isHeading ? (
-                            <span className="text-[9px] text-indigo-400/80 font-sans">&sect;</span>
-                          ) : null}
-                          <span>{realLineNum}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  {/* Optional Synchronized Line-Number Gutter (off in calm Zen mode unless enabled) */}
+                  {(typography.showLineNumbers || viewMode === "split") && (
+                    <div
+                      ref={gutterRef}
+                      aria-hidden="true"
+                      className="cortex-editor-gutter w-11 shrink-0 bg-[#09090c] border-r border-zinc-800/60 py-6 px-1.5 overflow-hidden text-right text-[11px] text-zinc-600"
+                    >
+                      {editorVisibleValue.split(/\r?\n/).map((lineText, idx) => {
+                        const realLineNum = lineNumberOffset + idx + 1;
+                        const isActive = activeCursorLine === realLineNum;
+                        const isFmStart = !frontmatterFolded && fmSplit && realLineNum === 1;
+                        const isHeading = /^#{1,6}\s+/.test(lineText);
+                        return (
+                          <div
+                            key={realLineNum}
+                            style={{ height: `${lineHeightPx}px`, lineHeight: `${lineHeightPx}px` }}
+                            className={`flex items-center justify-end gap-0.5 pr-0.5 rounded-sm ${
+                              isActive ? "bg-zinc-800/60 text-emerald-400 font-semibold" : ""
+                            }`}
+                          >
+                            {isFmStart ? (
+                              <button
+                                type="button"
+                                onClick={() => setFrontmatterFolded(true)}
+                                title="Fold YAML frontmatter"
+                                className="pointer-events-auto text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                              >
+                                <ChevronDown className="w-3 h-3" />
+                              </button>
+                            ) : isHeading ? (
+                              <span className="text-[9px] text-emerald-400/70 font-sans">&sect;</span>
+                            ) : null}
+                            <span>{realLineNum}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
-                  <textarea
-                    ref={editorRef}
-                    value={editorVisibleValue}
-                    onChange={(e) => handleVisibleEditorChange(e.target.value)}
-                    onKeyDown={handleEditorKeyDown}
-                    onClick={(e) => syncCursorLine(e.currentTarget)}
-                    onKeyUp={(e) => syncCursorLine(e.currentTarget)}
-                    onScroll={(e) => {
-                      if (gutterRef.current) {
-                        gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-                      }
-                    }}
-                    onDrop={async (e) => {
-                      const file = e.dataTransfer?.files?.[0];
-                      if (file && !file.name.endsWith(".md")) {
-                        e.preventDefault();
-                        const embed = await onUploadAttachment(file);
-                        if (embed) insertAtCursor(`\n${embed}\n`);
-                      }
-                    }}
-                    spellCheck={false}
-                    placeholder="Write Markdown, YAML frontmatter, #tags, [[WikiLinks]], or type / for quick blocks..."
-                    className="cortex-editor-textarea flex-1 w-full resize-none bg-[#0b0b0e] py-4 px-4 sm:px-5 text-zinc-100 placeholder:text-zinc-600 focus:outline-none overflow-y-auto whitespace-pre overflow-x-auto"
-                    style={{ lineHeight: "21.125px" }}
-                  />
+                  {/* Centered Zen Writing Surface */}
+                  <div className="flex-1 min-w-0 min-h-0 flex justify-center overflow-hidden bg-[#0b0b0e]">
+                    <textarea
+                      ref={editorRef}
+                      value={editorVisibleValue}
+                      onChange={(e) => handleVisibleEditorChange(e.target.value)}
+                      onKeyDown={handleEditorKeyDown}
+                      onClick={(e) => {
+                        syncCursorLine(e.currentTarget);
+                        syncSelectionInfo(e.currentTarget);
+                      }}
+                      onMouseUp={(e) => syncSelectionInfo(e.currentTarget)}
+                      onKeyUp={(e) => {
+                        syncCursorLine(e.currentTarget);
+                        syncSelectionInfo(e.currentTarget);
+                      }}
+                      onSelect={(e) => syncSelectionInfo(e.currentTarget)}
+                      onScroll={(e) => {
+                        if (gutterRef.current) {
+                          gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                        }
+                      }}
+                      onDrop={async (e) => {
+                        const file = e.dataTransfer?.files?.[0];
+                        if (file && !file.name.endsWith(".md")) {
+                          e.preventDefault();
+                          const embed = await onUploadAttachment(file);
+                          if (embed) insertAtCursor(`\n${embed}\n`);
+                        }
+                      }}
+                      spellCheck
+                      placeholder="Start writing… Highlight any text for AI inline edits, type / for blocks, or [[ to link notes."
+                      className={`w-full h-full resize-none bg-transparent py-7 px-6 sm:px-10 text-zinc-100 placeholder:text-zinc-600 focus:outline-none overflow-y-auto ${editorFontClass} ${
+                        viewMode === "split" ? "whitespace-pre overflow-x-auto" : "whitespace-pre-wrap"
+                      }`}
+                      style={{
+                        maxWidth: viewMode === "zen" ? editorMeasureStyle : "100%",
+                        fontSize: `${typography.fontSize}px`,
+                        lineHeight: typography.lineHeight,
+                      }}
+                    />
+                  </div>
                 </div>
 
+                {/* Paragraph Focus Hint Pill (when Focus Mode is active in Zen view) */}
+                {typography.focusParagraph && viewMode === "zen" && (
+                  <div className="pointer-events-none absolute bottom-3 right-4 px-2.5 py-1 rounded-full border border-emerald-500/25 bg-zinc-950/80 text-[10px] text-emerald-300/90 font-mono">
+                    Focus Line {activeCursorLine}
+                  </div>
+                )}
+
                 {wikiSuggestions.length > 0 && (
-                  <div className="absolute left-4 bottom-4 z-20 w-72 rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl overflow-hidden">
+                  <div className="absolute left-6 bottom-4 z-20 w-72 rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl overflow-hidden">
                     <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 border-b border-zinc-800">
                       Link Note [[WikiLink]]
                     </div>
@@ -1631,7 +2074,7 @@ export function MarkdownWorkspace({
                 )}
 
                 {slashSuggestions.length > 0 && (
-                  <div className="absolute left-4 bottom-4 z-20 w-64 rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl overflow-hidden">
+                  <div className="absolute left-6 bottom-4 z-20 w-64 rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl overflow-hidden">
                     <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 border-b border-zinc-800">
                       Slash Commands
                     </div>
@@ -1656,14 +2099,19 @@ export function MarkdownWorkspace({
             {(viewMode === "preview" || viewMode === "split") && (
               <div
                 ref={previewRef}
-                className={`overflow-y-auto p-5 sm:p-7 bg-[#0d0d11] relative ${
+                className={`overflow-y-auto px-6 sm:px-10 py-7 bg-[#0d0d11] relative ${
                   viewMode === "split" ? "w-1/2" : "flex-1"
                 }`}
               >
                 <div
-                  className={`cortex-prose max-w-3xl mx-auto ${
-                    editorialTypography ? "cortex-prose-editorial" : ""
+                  className={`cortex-prose mx-auto ${editorFontClass} ${
+                    activeFont.isSerif ? "cortex-prose-editorial" : ""
                   }`}
+                  style={{
+                    maxWidth: editorMeasureStyle,
+                    fontSize: `${typography.fontSize}px`,
+                    lineHeight: typography.lineHeight,
+                  }}
                   dangerouslySetInnerHTML={{ __html: previewHtml }}
                 />
                 {hoveredWikiPreview && (
@@ -1706,20 +2154,55 @@ export function MarkdownWorkspace({
         )}
       </div>
 
-      {/* Bottom Connected Knowledge Inspector */}
-      <div className="border-t border-zinc-800/90 bg-[#0e0e12] shrink-0">
-        <div className="flex items-center justify-between px-3 py-1.5 border-b border-zinc-800/60 overflow-x-auto">
-          <div className="flex items-center gap-1 text-[11px]">
+      {/* Calm Zen Status & Connections Footer */}
+      <div className="border-t border-zinc-800/70 bg-[#0d0d11] shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-[11px]">
+          {/* Left: Real-time Writing Metrics & Glossary Consistency */}
+          <div className="flex items-center gap-3 text-zinc-500 tabular-nums">
+            <span>{writingMetrics.wordCount} words</span>
+            <span className="hidden sm:inline">{writingMetrics.readingTimeMin} min read</span>
+            <span
+              className="hidden md:inline"
+              title={`Flesch readability ${writingMetrics.readabilityScore}/100 · avg ${writingMetrics.avgSentenceLength} words/sentence`}
+            >
+              {writingMetrics.readabilityLabel}
+            </span>
+            {writingProfile && writingProfile.styleGuide !== "none" && (
+              <button
+                type="button"
+                onClick={onOpenWritingStudio}
+                className="hidden lg:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-zinc-200 capitalize cursor-pointer"
+                title="Active Workspace Style Guide"
+              >
+                {writingProfile.styleGuide}
+              </button>
+            )}
+            {writingMetrics.glossaryAlerts.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  triggerDocumentRewrite(
+                    "Proofread and strictly enforce workspace terminology glossary consistency.",
+                  )
+                }
+                title="Click to fix glossary terminology with inline tracked diff"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+              >
+                <AlertTriangle className="w-3 h-3" />
+                {writingMetrics.glossaryAlerts.length} glossary{" "}
+                {writingMetrics.glossaryAlerts.length === 1 ? "term" : "terms"}
+              </button>
+            )}
+          </div>
+
+          {/* Right: Discreet Connected Knowledge Inspector Toggles */}
+          <div className="flex items-center gap-1 overflow-x-auto">
             {(
               [
-                { id: "backlinks", label: `Backlinks (${backlinks.length})`, icon: Link2 },
-                {
-                  id: "mentions",
-                  label: `Unlinked Mentions (${unlinkedMentions.length})`,
-                  icon: Plus,
-                },
-                { id: "related", label: `Related (${relatedNotes.length})`, icon: Sparkles },
                 { id: "outline", label: `Outline (${headings.length})`, icon: ListTree },
+                { id: "backlinks", label: `Links (${backlinks.length})`, icon: Link2 },
+                { id: "mentions", label: `Mentions (${unlinkedMentions.length})`, icon: Plus },
+                { id: "related", label: `Related (${relatedNotes.length})`, icon: Sparkles },
                 { id: "history", label: `History (${versions.length})`, icon: History },
               ] as const
             ).map((t) => {
@@ -1730,27 +2213,27 @@ export function MarkdownWorkspace({
                   key={t.id}
                   type="button"
                   onClick={() => setInspectorTab(open ? null : t.id)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition cursor-pointer shrink-0 ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition cursor-pointer shrink-0 ${
                     open
                       ? "bg-zinc-800 text-zinc-100 font-medium"
-                      : "text-zinc-400 hover:text-zinc-200"
+                      : "text-zinc-500 hover:text-zinc-200"
                   }`}
                 >
                   <Icon className="w-3 h-3" />
-                  {t.label}
+                  <span className="hidden sm:inline">{t.label}</span>
                 </button>
               );
             })}
+            {inspectorTab && (
+              <button
+                type="button"
+                onClick={() => setInspectorTab(null)}
+                className="text-zinc-500 hover:text-zinc-200 p-0.5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-          {inspectorTab && (
-            <button
-              type="button"
-              onClick={() => setInspectorTab(null)}
-              className="text-zinc-500 hover:text-zinc-200 p-1 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
         </div>
 
         {inspectorTab && (
@@ -2102,45 +2585,73 @@ export function MarkdownWorkspace({
         </div>
       )}
 
-      {/* Item 3: AI Inline Rewrite (Ctrl+I) Popover Modal */}
+      {/* Zen AI Edit Command Picker (Ctrl+I) — flows straight into InlineDiffReview */}
       {rewriteOpen && rewriteRange && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl rounded-2xl border border-blue-500/40 bg-[#111114] p-5 space-y-3 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setRewriteOpen(false)}
+        >
+          <div
+            className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Wand2 className="w-4 h-4 text-blue-400" />
+                <Wand2 className="w-4 h-4 text-emerald-400" />
                 <h3 className="text-sm font-semibold text-zinc-100">
-                  AI Inline Rewrite (Ctrl+I)
+                  Zen AI Edit ({rewriteRange.scope === "document" ? "Full Document" : "Selection"})
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setRewriteOpen(false)}
-                className="text-zinc-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRewriteOpen(false);
+                    onOpenWritingStudio();
+                  }}
+                  className="text-[11px] text-emerald-400 hover:underline cursor-pointer"
+                >
+                  Customize Prompts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRewriteOpen(false)}
+                  className="text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="space-y-1">
-              <div className="text-[11px] font-medium text-zinc-400">
-                Selected Markdown ({rewriteRange.selectedText.length} chars)
+              <div className="text-[11px] text-zinc-500">
+                Target prose ({rewriteRange.selectedText.length} chars) — results open as inline tracked changes
               </div>
-              <pre className="max-h-28 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-300 whitespace-pre-wrap">
+              <pre className="max-h-24 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-sans text-xs text-zinc-300 whitespace-pre-wrap">
                 {rewriteRange.selectedText || "(empty selection)"}
               </pre>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {REWRITE_PRESETS.map((preset) => (
+              {(writingPrompts.length > 0
+                ? writingPrompts.slice(0, 10)
+                : REWRITE_PRESETS.map((r, i) => ({
+                    id: `preset-${i}`,
+                    name: r.label,
+                    instruction: r.instruction,
+                    targetLanguage: "",
+                  }))
+              ).map((preset) => (
                 <button
-                  key={preset.label}
+                  key={preset.id}
                   type="button"
-                  onClick={() => runInlineRewrite(preset.instruction)}
+                  onClick={() =>
+                    runInlineRewrite(preset.instruction, preset.targetLanguage || undefined)
+                  }
                   disabled={rewriteLoading}
-                  className="px-2.5 py-1 rounded-md border border-zinc-800 bg-zinc-900 hover:border-blue-500/50 hover:text-blue-300 text-[11px] text-zinc-300 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900 hover:border-emerald-500/50 hover:text-emerald-300 text-[11px] text-zinc-300 transition cursor-pointer"
                 >
-                  {preset.label}
+                  {preset.name}
                 </button>
               ))}
             </div>
@@ -2155,15 +2666,16 @@ export function MarkdownWorkspace({
               <input
                 value={rewriteInstruction}
                 onChange={(e) => setRewriteInstruction(e.target.value)}
-                placeholder="Describe how to transform this selection..."
-                className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
+                placeholder="Describe how to refine, rewrite, or translate this prose..."
+                autoFocus
+                className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-emerald-500"
               />
               <button
                 type="submit"
                 disabled={rewriteLoading || !rewriteRange.selectedText.trim()}
-                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-zinc-950 text-xs font-semibold disabled:opacity-50 cursor-pointer"
               >
-                {rewriteLoading ? "Rewriting..." : "Preview Diff"}
+                {rewriteLoading ? "Editing…" : "Review Diff"}
               </button>
             </form>
 
@@ -2172,52 +2684,10 @@ export function MarkdownWorkspace({
                 {rewriteError}
               </div>
             )}
-
-            {rewriteResult && (
-              <div className="space-y-2">
-                {rewriteResult.fallbackWarning && (
-                  <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2.5 py-1.5">
-                    {rewriteResult.fallbackWarning}
-                  </div>
-                )}
-                <div className="text-[11px] font-medium text-zinc-400">
-                  Unified Diff Preview
-                </div>
-                <pre className="max-h-52 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] leading-5 whitespace-pre-wrap">
-                  {rewriteResult.diffPreview.split("\n").map((line, idx) => {
-                    const cls = line.startsWith("+") && !line.startsWith("+++")
-                      ? "text-emerald-300 bg-emerald-500/10 block px-1"
-                      : line.startsWith("-") && !line.startsWith("---")
-                        ? "text-rose-300 bg-rose-500/10 block px-1"
-                        : "text-zinc-500 block px-1";
-                    return (
-                      <span key={idx} className={cls}>
-                        {line}
-                      </span>
-                    );
-                  })}
-                </pre>
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setRewriteOpen(false)}
-                    className="px-3 py-1.5 rounded-lg border border-zinc-700 text-xs text-zinc-300 hover:bg-zinc-800 cursor-pointer"
-                  >
-                    Discard
-                  </button>
-                  <button
-                    type="button"
-                    onClick={applyInlineRewrite}
-                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-zinc-950 font-semibold text-xs cursor-pointer"
-                  >
-                    Accept Replacement
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         </div>
       )}
     </div>
   );
 }
+

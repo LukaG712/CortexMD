@@ -5,6 +5,12 @@ import { createUnifiedDiff } from "@/lib/ai/agent";
 import { invokeExternalProvider, ProviderId } from "@/lib/ai/providers";
 import { checkRateLimit, getClientKey, requireAuth } from "@/lib/auth";
 import { getDb } from "@/lib/db";
+import { computeProseDiff } from "@/lib/prose-diff";
+import { DiffGranularity, WritingGlossaryEntry, WritingProfileItem } from "@/lib/types";
+import {
+  buildWritingProfilePromptContext,
+  getWritingProfile,
+} from "@/lib/writing";
 
 function splitNonEmptyLines(text: string): string[] {
   return text
@@ -22,40 +28,132 @@ function stripBulletPrefix(line: string): string {
     .trim();
 }
 
-function deterministicRewrite(selectedText: string, instruction: string): string {
+const COMMON_TYPOS: Array<[RegExp, string]> = [
+  [/\bteh\b/g, "the"],
+  [/\bTeh\b/g, "The"],
+  [/\brecieve\b/g, "receive"],
+  [/\bRecieve\b/g, "Receive"],
+  [/\bseperate\b/g, "separate"],
+  [/\bdefinately\b/g, "definitely"],
+  [/\boccured\b/g, "occurred"],
+  [/\buntill\b/g, "until"],
+  [/\bwich\b/g, "which"],
+  [/\bthier\b/g, "their"],
+  [/\bdoesnt\b/g, "doesn't"],
+  [/\bdont\b/g, "don't"],
+  [/\bcant\b/g, "can't"],
+  [/\bwont\b/g, "won't"],
+  [/\bisnt\b/g, "isn't"],
+  [/\bwasnt\b/g, "wasn't"],
+  [/\barent\b/g, "aren't"],
+  [/\bive\b/g, "I've"],
+  [/\bim\b/g, "I'm"],
+];
+
+function applyGlossary(text: string, glossary: WritingGlossaryEntry[]): string {
+  let out = text;
+  for (const entry of glossary) {
+    if (!entry.term?.trim() || !entry.avoid?.trim()) continue;
+    const avoided = entry.avoid
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const bad of avoided) {
+      const escaped = bad.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(`\\b${escaped}\\b`, "gi"), entry.term.trim());
+    }
+  }
+  return out;
+}
+
+function proofreadLine(line: string): string {
+  // Preserve code fences, frontmatter delimiters, tables, and headings markers
+  if (/^(---|```|\|)/.test(line.trim())) return line;
+  const prefixMatch = /^(\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+|>\s+)?)(.*)$/.exec(line);
+  const prefix = prefixMatch ? prefixMatch[1] : "";
+  let body = prefixMatch ? prefixMatch[2] : line;
+
+  // Fix repeated adjacent words ("the the" -> "the")
+  body = body.replace(/\b([A-Za-z]+)\s+\1\b/gi, "$1");
+  // Fix common typos
+  for (const [re, replacement] of COMMON_TYPOS) {
+    body = body.replace(re, replacement);
+  }
+  // Fix spacing around punctuation
+  body = body
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/([,.;!?])([A-Za-z])/g, "$1 $2")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+$/g, "");
+
+  // Capitalize start of plain sentences
+  if (body && /^[a-z]/.test(body) && !prefix.includes("`")) {
+    body = body.charAt(0).toUpperCase() + body.slice(1);
+  }
+  body = body.replace(/([.!?]\s+)([a-z])/g, (_, sep: string, ch: string) => sep + ch.toUpperCase());
+
+  return prefix + body;
+}
+
+function deterministicRewrite(
+  selectedText: string,
+  instruction: string,
+  profile?: WritingProfileItem,
+): string {
   const lower = instruction.toLowerCase();
-  const trimmed = selectedText.replace(/\r\n/g, "\n").trim();
+  const normalizedInput = selectedText.replace(/\r\n/g, "\n");
+  const trimmed = normalizedInput.trim();
+  const glossary = profile?.glossary || [];
+
+  // Preserve leading YAML frontmatter and outer leading/trailing newlines untouched
+  const fmMatch = /^---\n[\s\S]*?\n---\n+/.exec(normalizedInput);
+  const fmPrefix = fmMatch ? fmMatch[0] : "";
+  const afterFm = fmMatch ? normalizedInput.slice(fmPrefix.length) : normalizedInput;
+  const leadingWs = /^\n+/.exec(afterFm)?.[0] || "";
+  const trailingWs = /\n+$/.exec(afterFm)?.[0] || "";
+  const workingText = afterFm.trim();
+
+  const finalize = (result: string) => {
+    const withGlossary = glossary.length > 0 ? applyGlossary(result, glossary) : result;
+    return `${fmPrefix}${leadingWs}${withGlossary}${trailingWs}`;
+  };
 
   if (/\b(task|checklist|todo)\b/.test(lower)) {
-    const items = splitNonEmptyLines(trimmed).map(stripBulletPrefix);
-    if (items.length <= 1 && /[.!?]\s+/.test(trimmed)) {
-      return trimmed
-        .split(/(?<=[.!?])\s+/)
-        .map((s) => `- [ ] ${s.trim()}`)
-        .join("\n");
+    const items = splitNonEmptyLines(workingText).map(stripBulletPrefix);
+    if (items.length <= 1 && /[.!?]\s+/.test(workingText)) {
+      return finalize(
+        workingText
+          .split(/(?<=[.!?])\s+/)
+          .map((s) => `- [ ] ${s.trim()}`)
+          .join("\n"),
+      );
     }
-    return items.map((item) => `- [ ] ${item}`).join("\n");
+    return finalize(items.map((item) => `- [ ] ${item}`).join("\n"));
   }
 
   if (/\b(bullet|bullets|list)\b/.test(lower)) {
-    const lines = splitNonEmptyLines(trimmed);
+    const lines = splitNonEmptyLines(workingText);
     if (lines.length === 1 && /[,;]\s+/.test(lines[0]) && lines[0].length > 55) {
-      return lines[0]
-        .split(/[,;]\s+/)
-        .map((part) => `- ${stripBulletPrefix(part)}`)
-        .join("\n");
+      return finalize(
+        lines[0]
+          .split(/[,;]\s+/)
+          .map((part) => `- ${stripBulletPrefix(part)}`)
+          .join("\n"),
+      );
     }
     if (lines.length === 1 && /[.!?]\s+/.test(lines[0])) {
-      return lines[0]
-        .split(/(?<=[.!?])\s+/)
-        .map((part) => `- ${stripBulletPrefix(part)}`)
-        .join("\n");
+      return finalize(
+        lines[0]
+          .split(/(?<=[.!?])\s+/)
+          .map((part) => `- ${stripBulletPrefix(part)}`)
+          .join("\n"),
+      );
     }
-    return lines.map((line) => `- ${stripBulletPrefix(line)}`).join("\n");
+    return finalize(lines.map((line) => `- ${stripBulletPrefix(line)}`).join("\n"));
   }
 
   if (/\b(table|tabular)\b/.test(lower)) {
-    const lines = splitNonEmptyLines(trimmed).map(stripBulletPrefix);
+    const lines = splitNonEmptyLines(workingText).map(stripBulletPrefix);
     const rows = lines.map((line) => {
       const colonIdx = line.indexOf(":");
       if (colonIdx > 0 && colonIdx < 48) {
@@ -76,66 +174,109 @@ function deterministicRewrite(selectedText: string, instruction: string): string
       "| --- | --- |",
       ...rows.map(([k, v]) => `| ${k.replace(/\|/g, "\\|")} | ${v.replace(/\|/g, "\\|")} |`),
     ];
-    return tableLines.join("\n");
+    return finalize(tableLines.join("\n"));
   }
 
   if (/\b(callout|quote|highlight)\b/.test(lower)) {
-    const quoted = trimmed
+    const quoted = workingText
       .split("\n")
       .map((line) => `> ${line}`)
       .join("\n");
-    return `> [!NOTE] Key Takeaway\n${quoted}`;
+    return finalize(`> [!NOTE] Key Takeaway\n${quoted}`);
   }
 
-  if (/\b(concise|tighten|short|summarize|summary|tldr)\b/.test(lower)) {
-    let compact = trimmed
+  if (/\b(concise|tighten|short|summarize|summary|tldr|executive)\b/.test(lower)) {
+    let compact = workingText
       .replace(/\b(in order to)\b/gi, "to")
       .replace(/\b(due to the fact that|because of the fact that)\b/gi, "because")
       .replace(/\b(at this point in time)\b/gi, "now")
-      .replace(/\b(basically|actually|really|very|quite|just)\s+/gi, "")
+      .replace(/\b(a large number of)\b/gi, "many")
+      .replace(/\b(in the event that)\b/gi, "if")
+      .replace(/\b(for the purpose of)\b/gi, "for")
+      .replace(/\b(utilize)\b/gi, "use")
+      .replace(/\b(basically|actually|really|very|quite|just|simply)\s+/gi, "")
       .replace(/[ \t]{2,}/g, " ")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
 
-    if (compact.length > 260) {
+    compact = compact
+      .split("\n")
+      .map((line) => proofreadLine(line))
+      .join("\n");
+
+    if (/\b(summarize|summary|tldr)\b/.test(lower) && compact.length > 220) {
       const sentences = compact.split(/(?<=[.!?])\s+/);
       if (sentences.length > 3) {
         compact = sentences.slice(0, Math.max(2, Math.ceil(sentences.length / 2))).join(" ");
       }
     }
-    return compact;
+    return finalize(compact);
   }
 
   if (/\b(expand|elaborate|detail)\b/.test(lower)) {
-    const baseLines = splitNonEmptyLines(trimmed);
+    const baseLines = splitNonEmptyLines(workingText);
     const titleHint = stripBulletPrefix(baseLines[0] || "Key Concept").replace(/[.!?]+$/, "");
-    return [
-      trimmed,
-      "",
-      `- **Why it matters:** Clarifies scope and dependencies around ${titleHint.slice(0, 64)}.`,
-      "- **Verification:** Confirm linked notes, assumptions, and owner next steps.",
-    ].join("\n");
+    return finalize(
+      [
+        workingText,
+        "",
+        `- **Why it matters:** Clarifies scope and dependencies around ${titleHint.slice(0, 64)}.`,
+        "- **Verification:** Confirm linked notes, assumptions, and owner next steps.",
+      ].join("\n"),
+    );
   }
 
-  if (/\b(polish|grammar|fix|clean|format)\b/.test(lower)) {
-    return trimmed
+  if (/\b(proofread|polish|grammar|fix|clean|format|flow|style|tone|academic|friendly|conversational)\b/.test(lower)) {
+    let inCode = false;
+    const processed = workingText
       .split("\n")
       .map((line) => {
-        const cleaned = line.replace(/[ \t]+$/g, "").replace(/[ \t]{2,}/g, " ");
-        if (!cleaned) return "";
-        if (/^(#{1,6}|[-*+]|\d+\.|>|```|\|)/.test(cleaned)) return cleaned;
-        return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+        if (/^```/.test(line.trim())) {
+          inCode = !inCode;
+          return line;
+        }
+        if (inCode) return line;
+        let next = proofreadLine(line);
+        if (/\b(academic|formal|apa)\b/.test(lower)) {
+          next = next
+            .replace(/\bdon't\b/gi, "do not")
+            .replace(/\bcan't\b/gi, "cannot")
+            .replace(/\bwon't\b/gi, "will not")
+            .replace(/\bisn't\b/gi, "is not")
+            .replace(/\bdoesn't\b/gi, "does not");
+        }
+        return next;
       })
       .join("\n")
       .replace(/\n{3,}/g, "\n\n");
+    return finalize(processed);
   }
 
-  // Fallback smart structure-preserving rewrite guided by custom instruction
-  const normalized = trimmed
+  if (/\b(translate|spanish|french|german|japanese|chinese)\b/.test(lower)) {
+    const langMatch = /\b(spanish|french|german|japanese|chinese|portuguese|italian|korean)\b/i.exec(
+      instruction,
+    );
+    const lang = langMatch ? langMatch[1] : "target language";
+    const cleaned = workingText
+      .split("\n")
+      .map((l) => proofreadLine(l))
+      .join("\n");
+    return finalize(
+      `${cleaned}\n\n> [!TIP] Connect an external LLM provider (Ollama, Gemini, or Copilot) in Settings for full neural translation into ${lang}.`,
+    );
+  }
+
+  // Fallback smart structure-preserving rewrite guided by custom instruction + proofread + glossary
+  const normalized = workingText
     .split("\n")
-    .map((line) => line.replace(/[ \t]+$/g, ""))
+    .map((line) => proofreadLine(line))
     .join("\n");
-  return `${normalized}\n\n<!-- AI Inline Edit (${instruction.slice(0, 60).replace(/-->/g, "")}) -->`;
+  if (normalized !== workingText) {
+    return finalize(normalized);
+  }
+  return finalize(
+    `${normalized}\n\n<!-- AI Inline Edit (${instruction.slice(0, 60).replace(/-->/g, "")}) -->`,
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -144,7 +285,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
 
-  const rate = checkRateLimit(getClientKey(req, "ai-rewrite"), 40, 60_000);
+  const rate = checkRateLimit(getClientKey(req, "ai-rewrite"), 50, 60_000);
   if (!rate.allowed) {
     return NextResponse.json(
       { error: "Inline AI rewrite rate limit exceeded." },
@@ -158,6 +299,9 @@ export async function POST(req: NextRequest) {
     selectedText?: string;
     instruction?: string;
     providerId?: ProviderId;
+    diffLevel?: DiffGranularity;
+    scope?: "selection" | "document";
+    targetLanguage?: string;
   };
   try {
     body = await req.json();
@@ -192,27 +336,52 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const writingProfile = getWritingProfile(ws.id);
+  const profileContext = buildWritingProfilePromptContext(writingProfile);
+  const diffLevel: DiffGranularity =
+    body.diffLevel === "word" || body.diffLevel === "sentence" || body.diffLevel === "char"
+      ? body.diffLevel
+      : writingProfile.defaultDiffLevel;
+
   const providerId: ProviderId = body.providerId || "local-hybrid";
   let replacementText = "";
-  let modelUsed = "cortex-inline-local";
+  let modelUsed = "cortex-zen-local";
   let fallbackWarning: string | undefined;
 
+  const effectiveInstruction = body.targetLanguage
+    ? `${instruction} (Target language: ${body.targetLanguage})`
+    : instruction;
+
   if (providerId === "local-hybrid") {
-    replacementText = deterministicRewrite(selectedText, instruction);
+    replacementText = deterministicRewrite(selectedText, effectiveInstruction, writingProfile);
   } else {
     try {
       const resp = await invokeExternalProvider(providerId, {
-        systemPrompt:
-          "You are an inline Markdown editor assistant. Rewrite ONLY the provided selection according to the user instruction. Preserve Markdown syntax and [[WikiLinks]]. Output ONLY the replacement Markdown text without surrounding code fences or commentary.",
-        userPrompt: `Instruction: ${instruction}\n\nSelected Markdown:\n${selectedText}`,
-        contextBlock: relPath ? `Target file: ${relPath}` : "",
+        systemPrompt: [
+          "You are Zen Editor AI inside CortexMD, an editorial-grade Markdown writing assistant.",
+          "Rewrite ONLY the provided text according to the user's instruction.",
+          "Preserve Markdown structure (headings, tables, lists, code blocks, YAML frontmatter, and [[WikiLinks]]) unless the instruction explicitly asks to change structure.",
+          "Make precise, surgical improvements where possible so inline diffs stay clean and reviewable.",
+          "Output ONLY the replacement Markdown text without surrounding code fences or commentary.",
+        ].join(" "),
+        userPrompt: `Instruction: ${effectiveInstruction}\n\n${
+          body.scope === "document" ? "Document Markdown" : "Selected Markdown"
+        }:\n${selectedText}`,
+        contextBlock: [
+          relPath ? `Target file: ${relPath}` : "",
+          profileContext,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
       });
-      replacementText = resp.text.trim() || deterministicRewrite(selectedText, instruction);
+      replacementText =
+        resp.text.trim() ||
+        deterministicRewrite(selectedText, effectiveInstruction, writingProfile);
       modelUsed = resp.modelUsed;
     } catch (err) {
       const reason = err instanceof Error ? err.message : "Provider unavailable";
-      fallbackWarning = `${providerId} unavailable (${reason}). Used deterministic local rewrite.`;
-      replacementText = deterministicRewrite(selectedText, instruction);
+      fallbackWarning = `${providerId} unavailable (${reason}). Used deterministic local editor pass.`;
+      replacementText = deterministicRewrite(selectedText, effectiveInstruction, writingProfile);
     }
   }
 
@@ -221,6 +390,7 @@ export async function POST(req: NextRequest) {
     selectedText,
     replacementText,
   );
+  const proseDiff = computeProseDiff(selectedText, replacementText, diffLevel);
 
   db.prepare(
     `INSERT INTO ai_audit_logs (id, workspace_id, conversation_id, provider_id, tool_name, target_path, action_status, details_json, created_at)
@@ -231,8 +401,11 @@ export async function POST(req: NextRequest) {
     providerId,
     relPath || "(selection)",
     JSON.stringify({
-      instruction,
+      instruction: effectiveInstruction,
+      scope: body.scope || "selection",
+      diffLevel,
       modelUsed,
+      hunksCount: proseDiff.hunks.length,
       originalChars: selectedText.length,
       replacementChars: replacementText.length,
       fallbackUsed: Boolean(fallbackWarning),
@@ -244,6 +417,8 @@ export async function POST(req: NextRequest) {
     originalText: selectedText,
     replacementText,
     diffPreview,
+    proseDiff,
+    diffLevel,
     providerUsed: providerId,
     modelUsed,
     fallbackWarning,

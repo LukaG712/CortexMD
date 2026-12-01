@@ -1,32 +1,44 @@
 @import "tailwindcss";
 
-:root {
-  --bg-app: #09090b;
-  --bg-surface: #111114;
-  --bg-elevated: #18181c;
-  --bg-hover: #222228;
-  --border-subtle: #27272a;
-  --border-strong: #3f3f46;
-  --text-primary: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-  --accent-emerald: #10b981;
-  --accent-blue: #3b82f6;
+/* =========================================================================
+   CortexMD Monochrome Design System — Carbon Black & Pure White
+   Automatically follows OS (Windows/macOS/Linux) Dark & Light mode.
+   ========================================================================= */
+
+:root,
+:root[data-theme="carbon"] {
+  color-scheme: dark;
+  --bg-app: #0a0a0a;
+  --bg-surface: #111111;
+  --bg-elevated: #171717;
+  --bg-hover: #212121;
+  --border-subtle: #242424;
+  --border-strong: #383838;
+  --text-primary: #f5f5f5;
+  --text-secondary: #a3a3a3;
+  --text-muted: #6e6e6e;
+  --accent-solid-bg: #f5f5f5;
+  --accent-solid-fg: #0a0a0a;
+  --accent-soft-bg: rgba(255, 255, 255, 0.08);
+  --accent-soft-border: rgba(255, 255, 255, 0.18);
   --spring-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-:root[data-theme="paper"] {
-  --bg-app: #f6f3ec;
-  --bg-surface: #efeae0;
-  --bg-elevated: #e7e0d3;
-  --bg-hover: #ddd4c3;
-  --border-subtle: #d5ccbc;
-  --border-strong: #bfb39e;
-  --text-primary: #1c1b18;
-  --text-secondary: #57534a;
-  --text-muted: #787166;
-  --accent-emerald: #0d6e52;
-  --accent-blue: #2563eb;
+:root[data-theme="white"] {
+  color-scheme: light;
+  --bg-app: #ffffff;
+  --bg-surface: #fafafa;
+  --bg-elevated: #f4f4f5;
+  --bg-hover: #ebebec;
+  --border-subtle: #e5e5e5;
+  --border-strong: #d4d4d4;
+  --text-primary: #111111;
+  --text-secondary: #525252;
+  --text-muted: #737373;
+  --accent-solid-bg: #111111;
+  --accent-solid-fg: #ffffff;
+  --accent-soft-bg: rgba(0, 0, 0, 0.055);
+  --accent-soft-border: rgba(0, 0, 0, 0.16);
 }
 
 * {
@@ -37,57 +49,55 @@ html,
 body {
   background-color: var(--bg-app);
   color: var(--text-primary);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--font-ibm-plex-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   height: 100%;
   margin: 0;
   padding: 0;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
-  transition: background-color 280ms var(--spring-ease), color 220ms ease;
+  transition: background-color 200ms ease, color 180ms ease;
 }
 
 code,
 pre,
 .font-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-family: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Apple-inspired glass & spring physics */
+/* Tactile glass & spring physics */
 .apple-glass {
-  background: rgba(17, 17, 20, 0.82);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  background: rgba(17, 17, 17, 0.88);
+  backdrop-filter: blur(18px) saturate(120%);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
 }
 
-:root[data-theme="paper"] .apple-glass {
-  background: rgba(239, 234, 224, 0.86);
+:root[data-theme="white"] .apple-glass {
+  background: rgba(255, 255, 255, 0.9);
 }
 
 .apple-spring {
   transition:
-    transform 300ms var(--spring-ease),
-    opacity 240ms var(--spring-ease),
-    background-color 200ms ease,
-    border-color 200ms ease,
-    box-shadow 260ms var(--spring-ease);
-}
-
-/* Framer-inspired tactile micro-interactions */
-.framer-press {
-  transition:
-    transform 180ms var(--spring-ease),
+    transform 240ms var(--spring-ease),
+    opacity 200ms var(--spring-ease),
     background-color 160ms ease,
     border-color 160ms ease,
-    color 160ms ease,
-    box-shadow 180ms ease;
+    box-shadow 200ms var(--spring-ease);
+}
+
+.framer-press {
+  transition:
+    transform 150ms var(--spring-ease),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
 
 .framer-press:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.98);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -100,7 +110,6 @@ pre,
   }
 }
 
-/* Aesop / Muji specimen header label */
 .specimen-label {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 10px;
@@ -109,15 +118,15 @@ pre,
   font-variant-numeric: tabular-nums;
 }
 
-/* Stripe-inspired subtle layered radial mesh */
 .stripe-mesh-bg {
-  background-image:
-    radial-gradient(at 15% 15%, rgba(16, 185, 129, 0.14) 0px, transparent 48%),
-    radial-gradient(at 85% 20%, rgba(59, 130, 246, 0.12) 0px, transparent 46%),
-    radial-gradient(at 50% 90%, rgba(168, 85, 247, 0.08) 0px, transparent 50%);
+  background-image: radial-gradient(at 50% 0%, rgba(255, 255, 255, 0.04) 0px, transparent 55%);
 }
 
-/* Custom sleek scrollbars */
+:root[data-theme="white"] .stripe-mesh-bg {
+  background-image: radial-gradient(at 50% 0%, rgba(0, 0, 0, 0.03) 0px, transparent 55%);
+}
+
+/* Minimal Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -136,18 +145,242 @@ pre,
   background: var(--border-strong);
 }
 
-/* Clean Markdown Prose Styling */
-.cortex-prose {
-  color: #e4e4e7;
-  font-size: 0.96rem;
-  line-height: 1.72;
+/* =========================================================================
+   Carbon Black Surface Normalization (True Neutral Carbon, Zero Blue Tint)
+   ========================================================================= */
+
+:root[data-theme="carbon"] .bg-\[\#09090b\],
+:root[data-theme="carbon"] .bg-\[\#0b0b0e\],
+:root[data-theme="carbon"] .bg-\[\#0a0a0d\] {
+  background-color: #0a0a0a !important;
 }
 
-/* Pentagram editorial reading measure & serif pairing */
+:root[data-theme="carbon"] .bg-\[\#0d0d11\],
+:root[data-theme="carbon"] .bg-\[\#0e0e12\],
+:root[data-theme="carbon"] .bg-\[\#0f0f13\],
+:root[data-theme="carbon"] .bg-\[\#101014\],
+:root[data-theme="carbon"] .bg-\[\#111114\],
+:root[data-theme="carbon"] .bg-\[\#121217\],
+:root[data-theme="carbon"] .bg-\[\#141418\] {
+  background-color: #111111 !important;
+}
+
+:root[data-theme="carbon"] .bg-zinc-950,
+:root[data-theme="carbon"] .bg-zinc-950\/70,
+:root[data-theme="carbon"] .bg-zinc-950\/80,
+:root[data-theme="carbon"] .bg-zinc-950\/85,
+:root[data-theme="carbon"] .bg-zinc-950\/90,
+:root[data-theme="carbon"] .bg-zinc-950\/95 {
+  background-color: #141414 !important;
+}
+
+:root[data-theme="carbon"] .bg-zinc-900,
+:root[data-theme="carbon"] .bg-zinc-900\/80,
+:root[data-theme="carbon"] .bg-zinc-900\/60,
+:root[data-theme="carbon"] .bg-zinc-900\/50 {
+  background-color: #191919 !important;
+}
+
+:root[data-theme="carbon"] .bg-zinc-800,
+:root[data-theme="carbon"] .bg-zinc-800\/80 {
+  background-color: #242424 !important;
+}
+
+:root[data-theme="carbon"] .border-zinc-800,
+:root[data-theme="carbon"] .border-zinc-800\/90,
+:root[data-theme="carbon"] .border-zinc-800\/80,
+:root[data-theme="carbon"] .border-zinc-800\/75,
+:root[data-theme="carbon"] .border-zinc-800\/70,
+:root[data-theme="carbon"] .border-zinc-800\/60,
+:root[data-theme="carbon"] .border-zinc-700 {
+  border-color: #242424 !important;
+}
+
+/* =========================================================================
+   Pure White Theme ([data-theme="white"])
+   ========================================================================= */
+
+:root[data-theme="white"] .bg-\[\#09090b\],
+:root[data-theme="white"] .bg-\[\#0b0b0e\],
+:root[data-theme="white"] .bg-\[\#0a0a0d\] {
+  background-color: #ffffff !important;
+}
+
+:root[data-theme="white"] .bg-\[\#0d0d11\],
+:root[data-theme="white"] .bg-\[\#0e0e12\],
+:root[data-theme="white"] .bg-\[\#0f0f13\],
+:root[data-theme="white"] .bg-\[\#101014\],
+:root[data-theme="white"] .bg-\[\#111114\],
+:root[data-theme="white"] .bg-\[\#121217\],
+:root[data-theme="white"] .bg-\[\#141418\] {
+  background-color: #fafafa !important;
+}
+
+:root[data-theme="white"] .bg-zinc-950,
+:root[data-theme="white"] .bg-zinc-950\/60,
+:root[data-theme="white"] .bg-zinc-950\/70,
+:root[data-theme="white"] .bg-zinc-950\/80,
+:root[data-theme="white"] .bg-zinc-950\/85,
+:root[data-theme="white"] .bg-zinc-950\/90,
+:root[data-theme="white"] .bg-zinc-950\/95 {
+  background-color: #ffffff !important;
+}
+
+:root[data-theme="white"] .bg-zinc-900,
+:root[data-theme="white"] .bg-zinc-900\/80,
+:root[data-theme="white"] .bg-zinc-900\/60,
+:root[data-theme="white"] .bg-zinc-900\/50 {
+  background-color: #f4f4f5 !important;
+}
+
+:root[data-theme="white"] .bg-zinc-800,
+:root[data-theme="white"] .bg-zinc-800\/80,
+:root[data-theme="white"] .hover\:bg-zinc-800:hover,
+:root[data-theme="white"] .hover\:bg-zinc-800\/80:hover,
+:root[data-theme="white"] .hover\:bg-zinc-900:hover {
+  background-color: #eaeaea !important;
+}
+
+:root[data-theme="white"] .border-zinc-800,
+:root[data-theme="white"] .border-zinc-800\/90,
+:root[data-theme="white"] .border-zinc-800\/80,
+:root[data-theme="white"] .border-zinc-800\/75,
+:root[data-theme="white"] .border-zinc-800\/70,
+:root[data-theme="white"] .border-zinc-800\/60,
+:root[data-theme="white"] .border-zinc-700,
+:root[data-theme="white"] .border-zinc-700\/80,
+:root[data-theme="white"] .border-zinc-700\/60 {
+  border-color: #e5e5e5 !important;
+}
+
+:root[data-theme="white"] .text-zinc-50,
+:root[data-theme="white"] .text-zinc-100,
+:root[data-theme="white"] .text-zinc-200 {
+  color: #111111 !important;
+}
+
+:root[data-theme="white"] .text-zinc-300 {
+  color: #2e2e2e !important;
+}
+
+:root[data-theme="white"] .text-zinc-400 {
+  color: #525252 !important;
+}
+
+:root[data-theme="white"] .text-zinc-500,
+:root[data-theme="white"] .text-zinc-600 {
+  color: #737373 !important;
+}
+
+:root[data-theme="white"] .hover\:text-white:hover,
+:root[data-theme="white"] .hover\:text-zinc-100:hover,
+:root[data-theme="white"] .hover\:text-zinc-200:hover {
+  color: #000000 !important;
+}
+
+/* =========================================================================
+   Minimal Monochrome Accent System (Applies to BOTH Carbon & White)
+   Replaces scattered rainbow UI accents with crisp high-contrast B&W.
+   ========================================================================= */
+
+/* Solid Primary CTA Buttons -> White on Carbon / Carbon Black on White */
+.bg-emerald-600,
+.bg-emerald-500,
+.bg-blue-600,
+.bg-sky-600 {
+  background-color: var(--accent-solid-bg) !important;
+  color: var(--accent-solid-fg) !important;
+}
+
+.hover\:bg-emerald-500:hover,
+.hover\:bg-blue-500:hover,
+.hover\:bg-sky-500:hover {
+  opacity: 0.88;
+}
+
+/* Subtle Active / Highlighted Surfaces -> Neutral Monochrome Lift */
+.bg-emerald-500\/5,
+.bg-emerald-500\/10,
+.bg-emerald-500\/12,
+.bg-emerald-500\/15,
+.bg-emerald-500\/20,
+.bg-emerald-600\/20,
+.bg-blue-500\/10,
+.bg-blue-500\/15,
+.bg-amber-500\/10 {
+  background-color: var(--accent-soft-bg) !important;
+}
+
+.hover\:bg-emerald-500\/15:hover,
+.hover\:bg-emerald-500\/20:hover,
+.hover\:bg-emerald-500\/22:hover,
+.hover\:bg-emerald-500\/25:hover,
+.hover\:bg-blue-500\/20:hover,
+.hover\:bg-blue-500\/25:hover {
+  background-color: var(--bg-hover) !important;
+}
+
+/* Neutralized Accent Borders */
+.border-emerald-500,
+.border-emerald-500\/25,
+.border-emerald-500\/30,
+.border-emerald-500\/35,
+.border-emerald-500\/40,
+.border-emerald-500\/50,
+.border-emerald-500\/60,
+.border-blue-500\/30,
+.border-blue-500\/40,
+.border-amber-500\/30,
+.border-amber-500\/40 {
+  border-color: var(--accent-soft-border) !important;
+}
+
+.focus\:border-emerald-500:focus,
+.focus\:border-sky-500:focus,
+.focus\:border-blue-500:focus,
+.hover\:border-emerald-500\/40:hover,
+.hover\:border-emerald-500\/50:hover,
+.hover\:border-emerald-400:hover {
+  border-color: var(--text-primary) !important;
+}
+
+/* Neutralized Accent Text & Icons */
+.text-emerald-100,
+.text-emerald-200,
+.text-emerald-300,
+.text-emerald-400,
+.text-emerald-500,
+.text-blue-300,
+.text-blue-400,
+.text-sky-400,
+.text-amber-300,
+.text-amber-400,
+.text-purple-400,
+.hover\:text-emerald-300:hover {
+  color: var(--text-primary) !important;
+}
+
+.bg-emerald-400,
+.bg-amber-400 {
+  background-color: var(--text-primary) !important;
+}
+
+/* Native Range Sliders & Checkboxes -> Monochrome */
+.accent-emerald-500 {
+  accent-color: var(--text-primary) !important;
+}
+
+/* Clean Markdown Prose Styling */
+.cortex-prose {
+  color: var(--text-primary);
+  font-size: 0.98rem;
+  line-height: 1.75;
+}
+
 .cortex-prose-editorial {
   max-width: 68ch;
   margin-inline: auto;
-  font-size: 1.01rem;
+  font-size: 1.02rem;
   line-height: 1.78;
   font-variant-numeric: tabular-nums;
 }
@@ -160,49 +393,41 @@ pre,
   font-weight: 600;
 }
 
-.cortex-prose-editorial h1 {
-  font-size: 2.05rem;
-}
-
-.cortex-prose-editorial h2 {
-  font-size: 1.42rem;
-}
-
 .cortex-prose h1 {
-  font-size: 1.75rem;
+  font-size: 1.85rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
-  color: #fafafa;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
   margin-top: 0.4rem;
   margin-bottom: 0.9rem;
   padding-bottom: 0.45rem;
-  border-bottom: 1px solid #27272a;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .cortex-prose h2 {
-  font-size: 1.28rem;
+  font-size: 1.32rem;
   font-weight: 650;
-  color: #f4f4f5;
+  color: var(--text-primary);
   margin-top: 1.5rem;
   margin-bottom: 0.6rem;
 }
 
 .cortex-prose h3 {
-  font-size: 1.06rem;
+  font-size: 1.08rem;
   font-weight: 600;
-  color: #e4e4e7;
+  color: var(--text-primary);
   margin-top: 1.15rem;
   margin-bottom: 0.45rem;
 }
 
 .cortex-prose p {
-  margin-bottom: 0.8rem;
+  margin-bottom: 0.85rem;
 }
 
 .cortex-prose ul,
 .cortex-prose ol {
-  margin-bottom: 0.85rem;
-  padding-left: 1.4rem;
+  margin-bottom: 0.9rem;
+  padding-left: 1.5rem;
 }
 
 .cortex-prose ul {
@@ -218,100 +443,94 @@ pre,
 }
 
 .cortex-prose blockquote {
-  border-left: 3px solid #10b981;
-  background: rgba(16, 185, 129, 0.06);
-  padding: 0.55rem 0.9rem;
-  margin: 0.85rem 0;
-  border-radius: 0 0.45rem 0.45rem 0;
-  color: #d4d4d8;
+  border-left: 2px solid var(--border-strong);
+  padding: 0.4rem 1rem;
+  margin: 0.9rem 0;
+  background: var(--accent-soft-bg);
+  color: var(--text-secondary);
+  font-style: italic;
 }
 
 .cortex-prose pre {
-  position: relative;
-  background: #0d0d11;
-  border: 1px solid #27272a;
-  border-radius: 0.55rem;
-  padding: 0.9rem 1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.5rem;
+  padding: 0.85rem 1rem;
   overflow-x: auto;
-  margin: 0.9rem 0;
-  font-size: 0.84rem;
-  line-height: 1.55;
+  margin: 0.95rem 0;
 }
 
 .cortex-prose code {
-  background: #18181c;
-  border: 1px solid #27272a;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
   border-radius: 0.3rem;
   padding: 0.1rem 0.35rem;
-  font-size: 0.84em;
-  color: #a7f3d0;
+  font-size: 0.85em;
+  color: var(--text-primary);
 }
 
 .cortex-prose pre code {
   background: transparent;
   border: none;
   padding: 0;
-  color: #e4e4e7;
+  color: var(--text-primary);
 }
 
 .cortex-prose table {
   width: 100%;
   border-collapse: collapse;
   margin: 1rem 0;
-  font-size: 0.88rem;
+  font-size: 0.9rem;
 }
 
 .cortex-prose th,
 .cortex-prose td {
-  border: 1px solid #27272a;
+  border: 1px solid var(--border-subtle);
   padding: 0.5rem 0.7rem;
   text-align: left;
 }
 
 .cortex-prose th {
-  background: #141418;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
   font-weight: 600;
-  color: #fafafa;
 }
 
 .cortex-prose hr {
   border: none;
-  border-top: 1px solid #27272a;
-  margin: 1.25rem 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.4rem 0;
 }
 
 .cortex-prose a.wikilink-chip {
   display: inline-flex;
   align-items: center;
-  color: #34d399;
-  background: rgba(16, 185, 129, 0.1);
-  border: 1px solid rgba(16, 185, 129, 0.25);
+  padding: 0.05rem 0.45rem;
   border-radius: 0.35rem;
-  padding: 0 0.38rem;
-  font-size: 0.9em;
+  background: var(--accent-soft-bg);
+  border: 1px solid var(--accent-soft-border);
+  color: var(--text-primary);
   text-decoration: none;
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color 160ms ease, transform 160ms var(--spring-ease);
 }
 
 .cortex-prose a.wikilink-chip:hover {
-  background: rgba(16, 185, 129, 0.2);
+  background: var(--bg-hover);
 }
 
 .cortex-prose img {
   max-width: 100%;
   border-radius: 0.5rem;
-  border: 1px solid #27272a;
+  border: 1px solid var(--border-subtle);
   margin: 0.75rem 0;
 }
 
-/* Transclusion Cards */
 .cortex-prose .transclusion-card {
   margin: 0.9rem 0;
-  border: 1px solid rgba(16, 185, 129, 0.28);
-  border-left: 3px solid #10b981;
   border-radius: 0.5rem;
-  background: rgba(16, 185, 129, 0.04);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
   overflow: hidden;
 }
 
@@ -319,77 +538,45 @@ pre,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
   padding: 0.4rem 0.75rem;
-  background: rgba(16, 185, 129, 0.09);
-  border-bottom: 1px solid rgba(16, 185, 129, 0.18);
-  font-size: 0.78rem;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
   font-weight: 600;
-  color: #6ee7b7;
-  cursor: pointer;
-}
-
-.cortex-prose .transclusion-header:hover {
-  background: rgba(16, 185, 129, 0.16);
+  color: var(--text-primary);
 }
 
 .cortex-prose .transclusion-body {
   padding: 0.65rem 0.85rem;
-  font-size: 0.9em;
-  color: #d4d4d8;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
 }
 
-.cortex-prose .transclusion-body > :last-child {
-  margin-bottom: 0;
-}
-
-/* Mermaid Diagrams & LaTeX Math */
 .cortex-prose .cortex-mermaid-wrap {
   margin: 1rem 0;
   padding: 0.85rem;
-  border-radius: 0.55rem;
-  border: 1px solid #27272a;
-  background: #0c0d14;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
   overflow-x: auto;
-  display: flex;
-  justify-content: center;
-}
-
-.cortex-prose svg.cortex-mermaid {
-  display: block;
-}
-
-.cortex-prose .cortex-mermaid-card {
-  margin: 0.9rem 0;
-  border: 1px solid #312e81;
-  border-radius: 0.55rem;
-  background: #0f1120;
-  padding: 0.65rem 0.85rem;
-}
-
-.cortex-prose .cortex-mermaid-label {
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: #a5b4fc;
-  margin-bottom: 0.4rem;
 }
 
 .cortex-prose .cortex-math-block {
   margin: 0.95rem 0;
   padding: 0.75rem 1rem;
   border-radius: 0.5rem;
-  border: 1px solid #27272a;
-  background: #0f1117;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
   text-align: center;
   font-family: "Cambria Math", "Times New Roman", Georgia, serif;
   font-size: 1.08rem;
-  color: #e0f2fe;
+  color: var(--text-primary);
   overflow-x: auto;
 }
 
 .cortex-prose .cortex-math-inline {
   font-family: "Cambria Math", "Times New Roman", Georgia, serif;
-  color: #bae6fd;
+  color: var(--text-primary);
   padding: 0 0.18rem;
 }
 
@@ -405,7 +592,7 @@ pre,
 
 .cortex-prose .cortex-math-num {
   padding: 0 0.25rem 0.12rem;
-  border-bottom: 1px solid #94a3b8;
+  border-bottom: 1px solid var(--text-secondary);
 }
 
 .cortex-prose .cortex-math-den {
@@ -418,7 +605,7 @@ pre,
 }
 
 .cortex-prose .cortex-math-rad {
-  border-top: 1px solid #94a3b8;
+  border-top: 1px solid var(--text-secondary);
   padding: 0 0.2rem;
   margin-left: 0.06rem;
 }
@@ -430,147 +617,116 @@ pre,
 
 /* Synchronized Editor Gutter */
 .cortex-editor-gutter {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
   line-height: 1.625;
   user-select: none;
 }
 
 .cortex-editor-textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 13px;
   line-height: 1.625;
 }
 
 /* =========================================================================
-   Aesop / Muji Warm Alabaster Paper Theme ([data-theme="paper"])
-   Transforms dark Linear Obsidian surfaces into warm unbleached stationery
+   Zen Editor Surface, Floating Selection Bar & Editorial Tracked Diffs
    ========================================================================= */
 
-:root[data-theme="paper"] .bg-\[\#09090b\],
-:root[data-theme="paper"] .bg-\[\#0b0b0e\] {
-  background-color: #f6f3ec !important;
+.zen-font-grotesk {
+  font-family: var(--font-space-grotesk), "Helvetica Neue", Helvetica, Arial, sans-serif;
+  letter-spacing: -0.015em;
 }
 
-:root[data-theme="paper"] .bg-\[\#0d0d11\],
-:root[data-theme="paper"] .bg-\[\#0f0f13\],
-:root[data-theme="paper"] .bg-\[\#111114\],
-:root[data-theme="paper"] .bg-\[\#141418\] {
-  background-color: #efeae0 !important;
+.zen-font-swiss {
+  font-family: var(--font-ibm-plex-sans), "Helvetica Neue", Helvetica, Arial, sans-serif;
+  letter-spacing: -0.008em;
 }
 
-:root[data-theme="paper"] .bg-zinc-950,
-:root[data-theme="paper"] .bg-zinc-950\/70,
-:root[data-theme="paper"] .bg-zinc-950\/60,
-:root[data-theme="paper"] .bg-zinc-950\/95 {
-  background-color: #f2ede2 !important;
+.zen-font-plex-mono {
+  font-family: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: -0.01em;
 }
 
-:root[data-theme="paper"] .bg-zinc-900,
-:root[data-theme="paper"] .bg-zinc-900\/80,
-:root[data-theme="paper"] .bg-zinc-900\/60,
-:root[data-theme="paper"] .bg-zinc-900\/50,
-:root[data-theme="paper"] .bg-zinc-800 {
-  background-color: #e5dec9 !important;
+.zen-font-space-mono {
+  font-family: var(--font-space-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: -0.015em;
 }
 
-:root[data-theme="paper"] .border-zinc-800,
-:root[data-theme="paper"] .border-zinc-800\/90,
-:root[data-theme="paper"] .border-zinc-800\/80,
-:root[data-theme="paper"] .border-zinc-800\/60,
-:root[data-theme="paper"] .border-zinc-700 {
-  border-color: #d5ccbc !important;
+.zen-font-jetbrains {
+  font-family: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: -0.012em;
 }
 
-:root[data-theme="paper"] .text-zinc-50,
-:root[data-theme="paper"] .text-zinc-100,
-:root[data-theme="paper"] .text-zinc-200 {
-  color: #1c1b18 !important;
+.zen-font-editorial {
+  font-family: var(--font-newsreader), Georgia, Cambria, "Times New Roman", Times, serif;
 }
 
-:root[data-theme="paper"] .text-zinc-300 {
-  color: #36332d !important;
+.cortex-prose-editorial h1,
+.cortex-prose-editorial h2,
+.cortex-prose-editorial h3 {
+  font-family: var(--font-newsreader), Georgia, Cambria, "Times New Roman", Times, serif;
 }
 
-:root[data-theme="paper"] .text-zinc-400 {
-  color: #5c574d !important;
+.zen-floating-bar {
+  background: rgba(18, 18, 18, 0.96);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    0 12px 32px -8px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 
-:root[data-theme="paper"] .text-zinc-500,
-:root[data-theme="paper"] .text-zinc-600 {
-  color: #787166 !important;
+:root[data-theme="white"] .zen-floating-bar {
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow:
+    0 10px 28px -6px rgba(0, 0, 0, 0.12),
+    0 0 0 1px rgba(0, 0, 0, 0.1);
 }
 
-:root[data-theme="paper"] .text-emerald-300,
-:root[data-theme="paper"] .text-emerald-400 {
-  color: #0d6e52 !important;
+/* Inline Tracked-Changes Diff Tokens — Restrained Editorial Semantic Colors */
+.zen-diff-del {
+  background: rgba(220, 38, 38, 0.14);
+  color: #fca5a5;
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: rgba(248, 113, 113, 0.72);
+  border-radius: 3px;
+  padding: 0.04em 0.18em;
 }
 
-:root[data-theme="paper"] .cortex-prose {
-  color: #292723;
+.zen-diff-ins {
+  background: rgba(22, 163, 74, 0.16);
+  color: #86efac;
+  text-decoration: underline;
+  text-decoration-color: rgba(74, 222, 128, 0.5);
+  text-underline-offset: 3px;
+  border-radius: 3px;
+  padding: 0.04em 0.18em;
 }
 
-:root[data-theme="paper"] .cortex-prose h1,
-:root[data-theme="paper"] .cortex-prose h2,
-:root[data-theme="paper"] .cortex-prose h3 {
-  color: #1c1b18;
-  border-bottom-color: #d5ccbc;
+:root[data-theme="white"] .zen-diff-del {
+  background: rgba(220, 38, 38, 0.09);
+  color: #991b1b;
+  text-decoration-color: rgba(185, 28, 28, 0.62);
 }
 
-:root[data-theme="paper"] .cortex-prose blockquote {
-  color: #3f3b34;
-  border-left-color: #0d6e52;
-  background: rgba(13, 110, 82, 0.06);
+:root[data-theme="white"] .zen-diff-ins {
+  background: rgba(22, 163, 74, 0.1);
+  color: #166534;
+  text-decoration-color: rgba(22, 101, 52, 0.5);
 }
 
-:root[data-theme="paper"] .cortex-prose pre {
-  background: #eae3d5;
-  border-color: #d5ccbc;
+.zen-diff-hunk-focused {
+  outline: 1.5px solid var(--text-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
-:root[data-theme="paper"] .cortex-prose pre code {
-  color: #1c1b18;
-}
-
-:root[data-theme="paper"] .cortex-prose code {
-  background: #e5dec9;
-  border-color: #d5ccbc;
-  color: #0d6e52;
-}
-
-:root[data-theme="paper"] .cortex-prose th {
-  background: #e5dec9;
-  color: #1c1b18;
-}
-
-:root[data-theme="paper"] .cortex-prose th,
-:root[data-theme="paper"] .cortex-prose td,
-:root[data-theme="paper"] .cortex-prose hr,
-:root[data-theme="paper"] .cortex-prose img {
-  border-color: #d5ccbc;
-}
-
-:root[data-theme="paper"] .cortex-prose a.wikilink-chip {
-  color: #0d6e52;
-  background: rgba(13, 110, 82, 0.09);
-  border-color: rgba(13, 110, 82, 0.28);
-}
-
-:root[data-theme="paper"] .cortex-prose .transclusion-header {
-  color: #0d6e52;
-  background: rgba(13, 110, 82, 0.1);
-}
-
-:root[data-theme="paper"] .cortex-prose .transclusion-body {
-  color: #36332d;
-}
-
-:root[data-theme="paper"] .cortex-prose .cortex-math-block {
-  background: #eae3d5;
-  border-color: #d5ccbc;
-  color: #1c1b18;
-}
-
-:root[data-theme="paper"] .cortex-prose .cortex-math-inline {
-  color: #0f4c81;
+/* Clean Monochrome Backdrop on Modals in White Theme */
+:root[data-theme="white"] .bg-black\/70,
+:root[data-theme="white"] .bg-black\/75,
+:root[data-theme="white"] .bg-black\/65,
+:root[data-theme="white"] .bg-black\/80 {
+  background-color: rgba(0, 0, 0, 0.35) !important;
 }

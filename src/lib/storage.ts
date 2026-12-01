@@ -222,6 +222,154 @@ Entry point for exploring this knowledge domain.
 - 
 `,
   },
+  {
+    id: "essay",
+    name: "Long-Form Essay",
+    objectType: "essay",
+    description: "Focused editorial essay structure with thesis, arguments, and synthesis",
+    folder: "Areas",
+    content: (title, dateStr) => `---
+type: essay
+status: draft
+created: ${dateStr}
+tags: [writing, essay]
+---
+
+# ${title}
+
+*Opening hook or central question that frames the essay.*
+
+## Thesis
+State the core argument clearly in two to three sentences.
+
+## Key Argument I
+Develop the first supporting insight with concrete evidence.
+
+## Key Argument II
+Explore nuance, counterarguments, or real-world implications.
+
+## Conclusion
+Synthesize the takeaway and leave the reader with a lasting idea.
+`,
+  },
+  {
+    id: "memo",
+    name: "Executive Memo",
+    objectType: "memo",
+    description: "Crisp 1-page decision memo with TL;DR, options, and recommendation",
+    folder: "Projects",
+    content: (title, dateStr) => `---
+type: memo
+status: draft
+date: ${dateStr}
+tags: [memo, writing]
+---
+
+# ${title}
+
+> **TL;DR:** Summarize the decision or proposal in two sentences.
+
+## Context
+Why this matters right now and what triggered this memo.
+
+## Options Considered
+| Option | Upside | Trade-off |
+| --- | --- | --- |
+| Option A | Fast to ship | Higher maintenance |
+| Option B | Durable architecture | Longer lead time |
+
+## Recommendation & Next Steps
+- [ ] Align stakeholders on chosen option [#A]
+- [ ] Confirm timeline and owner
+`,
+  },
+  {
+    id: "prd",
+    name: "Product Spec (PRD)",
+    objectType: "prd",
+    description: "Modern product requirements document with user stories and success metrics",
+    folder: "Projects",
+    content: (title, dateStr) => `---
+type: prd
+status: draft
+created: ${dateStr}
+tags: [prd, product]
+---
+
+# ${title}
+
+## Problem Statement
+What user pain point are we solving, and what evidence backs it?
+
+## Goals & Non-Goals
+- **Goal:** 
+- **Non-Goal:** 
+
+## User Experience & Flows
+1. Entry point and primary interaction
+2. Edge cases and recovery paths
+
+## Success Metrics
+- Primary metric:
+- Guardrail metric:
+`,
+  },
+  {
+    id: "blog",
+    name: "Newsletter / Blog Post",
+    objectType: "article",
+    description: "Reader-friendly post structure with headline, story, and call-to-action",
+    folder: "Areas",
+    content: (title, dateStr) => `---
+type: article
+status: draft
+created: ${dateStr}
+tags: [blog, newsletter]
+---
+
+# ${title}
+
+Lead with a sharp observation or story that earns the reader's attention.
+
+## The Core Insight
+Break down the main lesson in plain, concrete language.
+
+## Practical Playbook
+- **Step 1:** 
+- **Step 2:** 
+- **Step 3:** 
+
+## Closing Thought
+Wrap up with one actionable takeaway or question for readers.
+`,
+  },
+  {
+    id: "email",
+    name: "Polished Email / Outreach",
+    objectType: "email",
+    description: "Concise, high-signal email draft ready to polish with AI tone controls",
+    folder: "Inbox",
+    content: (title, dateStr) => `---
+type: email
+status: draft
+date: ${dateStr}
+tags: [email, draft]
+---
+
+# ${title}
+
+**Subject:** ${title}
+
+Hi [Name],
+
+Opening sentence with clear context.
+
+Main ask or update in two crisp sentences.
+
+Best,
+[Your Name]
+`,
+  },
 ];
 
 /** Compute SHA-256 hex digest of UTF-8 text or binary Buffer. */
