@@ -10,12 +10,14 @@ import {
   computeProseDiff,
   computeWritingMetrics,
 } from "@/lib/prose-diff";
+import { buildEditorBackdropHtml, findMatchesInText } from "@/lib/editor-backdrop";
 import { buildCleanHtmlDocument, buildDocxBuffer, htmlToMarkdown } from "@/lib/export-doc";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { GET as workspacesGet } from "@/app/api/workspaces/route";
 import { POST as notesPost } from "@/app/api/notes/route";
 import { POST as aiRewritePost } from "@/app/api/ai/rewrite/route";
+import { POST as aiCritiquePost } from "@/app/api/ai/critique/route";
 import {
   DELETE as promptsDelete,
   GET as promptsGet,
@@ -408,5 +410,141 @@ tags: [zen]
       authedReq("http://localhost:3000/api/integrations/gdrive/config"),
     );
     expect((await cfgGet.json()).status.connected).toBe(false);
+  });
+
+  it("6. Preserves inline code/WikiLinks/URLs during proofreading and computes Find & Focus backdrop accurately", async () => {
+    // Inline code, WikiLinks, and URLs must never be mangled by proofreader capitalization/punctuation rules
+    const rwRes = await aiRewritePost(
+      authedReq("http://localhost:3000/api/ai/rewrite", {
+        method: "POST",
+        body: {
+          workspaceSlug: "personal",
+          scope: "selection",
+          instruction: "Proofread and fix grammar",
+          selectedText:
+            "save teh `.md` file inside [[notes.draft]] and check https://zeneditor.co/docs.html today",
+        },
+      }),
+    );
+    expect(rwRes.status).toBe(200);
+    const rw = await rwRes.json();
+    expect(rw.replacementText).toContain("the `.md` file");
+    expect(rw.replacementText).not.toContain("`.Md`");
+    expect(rw.replacementText).toContain("[[notes.draft]]");
+    expect(rw.replacementText).toContain("https://zeneditor.co/docs.html");
+
+    // In-note Find & Replace matching (case-insensitive, case-sensitive, regex, invalid regex)
+    const sample = "# Calm Writing\n\nWrite with **calm** focus.\n\nCalm minds write clearly.";
+    expect(findMatchesInText(sample, "calm")).toHaveLength(3);
+    expect(findMatchesInText(sample, "Calm", { caseSensitive: true })).toHaveLength(2);
+    expect(findMatchesInText(sample, "\\bwrite\\b", { regex: true })).toHaveLength(2);
+    expect(findMatchesInText(sample, "[invalid(", { regex: true })).toEqual([]);
+
+    // Synchronized backdrop: Paragraph Focus dimming + Live Markdown markers + Find marks
+    const matches = findMatchesInText(sample, "calm");
+    const htmlFocus = buildEditorBackdropHtml({
+      text: sample,
+      cursorOffset: 20, // inside paragraph 2 ("Write with **calm** focus.")
+      cursorLineIndex: 2,
+      focusParagraph: true,
+      liveSyntax: true,
+      findMatches: [],
+      activeMatchIndex: 0,
+    });
+    expect(htmlFocus).toContain("zen-backdrop-para-dim");
+    expect(htmlFocus).toContain("zen-backdrop-para-active");
+    expect(htmlFocus).toContain("zen-md-heading");
+    expect(htmlFocus).toContain("zen-md-bold");
+
+    const htmlFind = buildEditorBackdropHtml({
+      text: sample,
+      cursorOffset: 0,
+      cursorLineIndex: 0,
+      focusParagraph: false,
+      liveSyntax: false,
+      findMatches: matches,
+      activeMatchIndex: 1,
+    });
+    expect(htmlFind).toContain("zen-find-mark-active");
+    expect(htmlFind).toContain("zen-find-mark");
+  });
+
+  it("7. Generates actionable AI Editorial Critique margin comments and streams SSE inline rewrites", async () => {
+    const draft = [
+      "---",
+      "type: essay",
+      "---",
+      "",
+      "# Editorial Draft",
+      "",
+      "In order to ship faster, teams basically need to avoid the the redundant phrasing.",
+      "The release was approved by leadership after a very careful review.",
+      "Visit [Zen Docs](https://zeneditor.co) for details.",
+      "---",
+    ].join("\n");
+
+    // 1. AI Critique Margin Comments endpoint
+    const critRes = await aiCritiquePost(
+      authedReq("http://localhost:3000/api/ai/critique", {
+        method: "POST",
+        body: {
+          workspaceSlug: "personal",
+          markdown: draft,
+          providerId: "local-hybrid",
+        },
+      }),
+    );
+    expect(critRes.status).toBe(200);
+    const critJson = await critRes.json();
+    expect(critJson.comments.length).toBeGreaterThanOrEqual(3);
+    expect(
+      critJson.comments.some((c: { quote: string; suggestion: string }) =>
+        c.quote.toLowerCase() === "in order to" && c.suggestion.toLowerCase() === "to",
+      ),
+    ).toBe(true);
+    expect(
+      critJson.comments.some((c: { category: string; quote: string }) =>
+        c.category === "grammar" && c.quote.toLowerCase() === "the the",
+      ),
+    ).toBe(true);
+
+    // 2. SSE Streaming Inline Rewrite
+    const streamRes = await aiRewritePost(
+      authedReq("http://localhost:3000/api/ai/rewrite", {
+        method: "POST",
+        body: {
+          workspaceSlug: "personal",
+          scope: "selection",
+          instruction: "Proofread and tighten wording",
+          selectedText: "In order to write clearly, fix teh draft.",
+          providerId: "local-hybrid",
+          stream: true,
+        },
+      }),
+    );
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get("content-type")).toContain("text/event-stream");
+    const sseText = await streamRes.text();
+    expect(sseText).toContain("event: status");
+    expect(sseText).toContain("event: chunk");
+    expect(sseText).toContain("event: done");
+    const doneMatch = /event: done\ndata: (.+)\n\n/.exec(sseText);
+    expect(doneMatch).not.toBeNull();
+    const donePayload = JSON.parse(doneMatch![1]);
+    expect(donePayload.replacementText).toContain("the draft");
+    expect(donePayload.proseDiff.hunks.length).toBeGreaterThanOrEqual(1);
+
+    // 3. Live Markdown styling includes links and horizontal rules
+    const styledHtml = buildEditorBackdropHtml({
+      text: draft,
+      cursorOffset: 0,
+      cursorLineIndex: 0,
+      focusParagraph: false,
+      liveSyntax: true,
+      findMatches: [],
+      activeMatchIndex: 0,
+    });
+    expect(styledHtml).toContain("underline underline-offset-2");
+    expect(styledHtml).toContain("zen-md-marker");
   });
 });

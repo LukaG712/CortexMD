@@ -73,6 +73,17 @@ function proofreadLine(line: string): string {
   const prefix = prefixMatch ? prefixMatch[1] : "";
   let body = prefixMatch ? prefixMatch[2] : line;
 
+  // Mask inline code spans, [[WikiLinks]], Markdown links, and URLs so proofreading never corrupts them
+  const masks: string[] = [];
+  body = body.replace(
+    /`[^`]+`|!\[\[[^\]]+\]\]|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|https?:\/\/\S+/g,
+    (match) => {
+      const idx = masks.length;
+      masks.push(match);
+      return `__CORTEXMASK${idx}__`;
+    },
+  );
+
   // Fix repeated adjacent words ("the the" -> "the")
   body = body.replace(/\b([A-Za-z]+)\s+\1\b/gi, "$1");
   // Fix common typos
@@ -91,6 +102,9 @@ function proofreadLine(line: string): string {
     body = body.charAt(0).toUpperCase() + body.slice(1);
   }
   body = body.replace(/([.!?]\s+)([a-z])/g, (_, sep: string, ch: string) => sep + ch.toUpperCase());
+
+  // Restore masked inline code, WikiLinks, and URLs verbatim
+  body = body.replace(/__CORTEXMASK(\d+)__/g, (_, i: string) => masks[Number(i)] ?? "");
 
   return prefix + body;
 }
@@ -302,6 +316,7 @@ export async function POST(req: NextRequest) {
     diffLevel?: DiffGranularity;
     scope?: "selection" | "document";
     targetLanguage?: string;
+    stream?: boolean;
   };
   try {
     body = await req.json();
@@ -344,83 +359,130 @@ export async function POST(req: NextRequest) {
       : writingProfile.defaultDiffLevel;
 
   const providerId: ProviderId = body.providerId || "local-hybrid";
-  let replacementText = "";
-  let modelUsed = "cortex-zen-local";
-  let fallbackWarning: string | undefined;
-
   const effectiveInstruction = body.targetLanguage
     ? `${instruction} (Target language: ${body.targetLanguage})`
     : instruction;
 
-  if (providerId === "local-hybrid") {
-    replacementText = deterministicRewrite(selectedText, effectiveInstruction, writingProfile);
-  } else {
-    try {
-      const resp = await invokeExternalProvider(providerId, {
-        systemPrompt: [
-          "You are Zen Editor AI inside CortexMD, an editorial-grade Markdown writing assistant.",
-          "Rewrite ONLY the provided text according to the user's instruction.",
-          "Preserve Markdown structure (headings, tables, lists, code blocks, YAML frontmatter, and [[WikiLinks]]) unless the instruction explicitly asks to change structure.",
-          "Make precise, surgical improvements where possible so inline diffs stay clean and reviewable.",
-          "Output ONLY the replacement Markdown text without surrounding code fences or commentary.",
-        ].join(" "),
-        userPrompt: `Instruction: ${effectiveInstruction}\n\n${
-          body.scope === "document" ? "Document Markdown" : "Selected Markdown"
-        }:\n${selectedText}`,
-        contextBlock: [
-          relPath ? `Target file: ${relPath}` : "",
-          profileContext,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-      });
-      replacementText =
-        resp.text.trim() ||
-        deterministicRewrite(selectedText, effectiveInstruction, writingProfile);
-      modelUsed = resp.modelUsed;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : "Provider unavailable";
-      fallbackWarning = `${providerId} unavailable (${reason}). Used deterministic local editor pass.`;
+  async function executeRewrite() {
+    let replacementText = "";
+    let modelUsed = "cortex-zen-local";
+    let fallbackWarning: string | undefined;
+
+    if (providerId === "local-hybrid") {
       replacementText = deterministicRewrite(selectedText, effectiveInstruction, writingProfile);
+    } else {
+      try {
+        const resp = await invokeExternalProvider(providerId, {
+          systemPrompt: [
+            "You are Zen Editor AI inside CortexMD, an editorial-grade Markdown writing assistant.",
+            "Rewrite ONLY the provided text according to the user's instruction.",
+            "Preserve Markdown structure (headings, tables, lists, code blocks, YAML frontmatter, and [[WikiLinks]]) unless the instruction explicitly asks to change structure.",
+            "Make precise, surgical improvements where possible so inline diffs stay clean and reviewable.",
+            "Output ONLY the replacement Markdown text without surrounding code fences or commentary.",
+          ].join(" "),
+          userPrompt: `Instruction: ${effectiveInstruction}\n\n${
+            body.scope === "document" ? "Document Markdown" : "Selected Markdown"
+          }:\n${selectedText}`,
+          contextBlock: [
+            relPath ? `Target file: ${relPath}` : "",
+            profileContext,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        });
+        replacementText =
+          resp.text.trim() ||
+          deterministicRewrite(selectedText, effectiveInstruction, writingProfile);
+        modelUsed = resp.modelUsed;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : "Provider unavailable";
+        fallbackWarning = `${providerId} unavailable (${reason}). Used deterministic local editor pass.`;
+        replacementText = deterministicRewrite(selectedText, effectiveInstruction, writingProfile);
+      }
     }
+
+    const diffPreview = createUnifiedDiff(
+      relPath || "selection.md",
+      selectedText,
+      replacementText,
+    );
+    const proseDiff = computeProseDiff(selectedText, replacementText, diffLevel);
+
+    db.prepare(
+      `INSERT INTO ai_audit_logs (id, workspace_id, conversation_id, provider_id, tool_name, target_path, action_status, details_json, created_at)
+       VALUES (?, ?, NULL, ?, 'inline_rewrite', ?, 'completed', ?, ?)`,
+    ).run(
+      crypto.randomUUID(),
+      ws!.id,
+      providerId,
+      relPath || "(selection)",
+      JSON.stringify({
+        instruction: effectiveInstruction,
+        scope: body.scope || "selection",
+        diffLevel,
+        modelUsed,
+        hunksCount: proseDiff.hunks.length,
+        originalChars: selectedText.length,
+        replacementChars: replacementText.length,
+        fallbackUsed: Boolean(fallbackWarning),
+      }),
+      Date.now(),
+    );
+
+    return {
+      originalText: selectedText,
+      replacementText,
+      diffPreview,
+      proseDiff,
+      diffLevel,
+      providerUsed: providerId,
+      modelUsed,
+      fallbackWarning,
+    };
   }
 
-  const diffPreview = createUnifiedDiff(
-    relPath || "selection.md",
-    selectedText,
-    replacementText,
-  );
-  const proseDiff = computeProseDiff(selectedText, replacementText, diffLevel);
+  if (body.stream) {
+    const encoder = new TextEncoder();
+    const sseStream = new ReadableStream({
+      async start(controller) {
+        const sendEvent = (event: string, payload: unknown) => {
+          controller.enqueue(
+            encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`),
+          );
+        };
+        try {
+          sendEvent("status", {
+            message: `Running ${providerId} editorial pass…`,
+            providerId,
+          });
+          const result = await executeRewrite();
+          // Emit progressive prose chunks so the UI renders live streaming output
+          const chunkSize = Math.max(48, Math.ceil(result.replacementText.length / 8));
+          let partial = "";
+          for (let i = 0; i < result.replacementText.length; i += chunkSize) {
+            const delta = result.replacementText.slice(i, i + chunkSize);
+            partial += delta;
+            sendEvent("chunk", { delta, partial });
+          }
+          sendEvent("done", result);
+        } catch (err) {
+          sendEvent("error", {
+            error: err instanceof Error ? err.message : "Streaming rewrite failed",
+          });
+        } finally {
+          controller.close();
+        }
+      },
+    });
+    return new Response(sseStream, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      },
+    });
+  }
 
-  db.prepare(
-    `INSERT INTO ai_audit_logs (id, workspace_id, conversation_id, provider_id, tool_name, target_path, action_status, details_json, created_at)
-     VALUES (?, ?, NULL, ?, 'inline_rewrite', ?, 'completed', ?, ?)`,
-  ).run(
-    crypto.randomUUID(),
-    ws.id,
-    providerId,
-    relPath || "(selection)",
-    JSON.stringify({
-      instruction: effectiveInstruction,
-      scope: body.scope || "selection",
-      diffLevel,
-      modelUsed,
-      hunksCount: proseDiff.hunks.length,
-      originalChars: selectedText.length,
-      replacementChars: replacementText.length,
-      fallbackUsed: Boolean(fallbackWarning),
-    }),
-    Date.now(),
-  );
-
-  return NextResponse.json({
-    originalText: selectedText,
-    replacementText,
-    diffPreview,
-    proseDiff,
-    diffLevel,
-    providerUsed: providerId,
-    modelUsed,
-    fallbackWarning,
-  });
+  const payload = await executeRewrite();
+  return NextResponse.json(payload);
 }

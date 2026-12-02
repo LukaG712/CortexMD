@@ -4,6 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { marked, Renderer } from "marked";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Bold,
   BookOpen,
   Check,
@@ -17,6 +19,7 @@ import {
   Download,
   Eye,
   Feather,
+  GitCompareArrows,
   Heading1,
   Heading2,
   History,
@@ -30,18 +33,25 @@ import {
   Pin,
   Plus,
   Quote,
+  Replace,
   RotateCcw,
   Save,
+  Search,
+  Cpu,
+  HardDrive,
+  MessageSquareQuote,
   SlidersHorizontal,
   Sparkles,
   Star,
   Tag,
+  Timer,
   Trash2,
   Wand2,
   X,
 } from "lucide-react";
 import { InlineDiffReview } from "./InlineDiffReview";
 import { KnowledgeGraph } from "./KnowledgeGraph";
+import { buildEditorBackdropHtml, findMatchesInText } from "@/lib/editor-backdrop";
 import { getZenFontOption } from "@/lib/fonts";
 import { computeWritingMetrics } from "@/lib/prose-diff";
 import { renderMathExpressions, renderMermaidToSvg } from "@/lib/render-rich";
@@ -49,6 +59,7 @@ import {
   BacklinkItem,
   ConflictState,
   CortexQueryResultItem,
+  CritiqueCommentItem,
   DiffGranularity,
   GDriveSyncLinkItem,
   GraphData,
@@ -56,6 +67,8 @@ import {
   NoteDetail,
   NoteSummary,
   OutgoingLinkItem,
+  ProviderId,
+  ProviderStatusItem,
   RelatedNoteItem,
   TransclusionEntry,
   UnlinkedMentionItem,
@@ -97,6 +110,10 @@ interface MarkdownWorkspaceProps {
   writingPrompts: WritingPromptItem[];
   writingProfile: WritingProfileItem | null;
   noteGDriveLink: GDriveSyncLinkItem | null;
+  providers?: ProviderStatusItem[];
+  selectedProviderId?: ProviderId;
+  onSelectProviderId?: (id: ProviderId) => void;
+  localFileBanner?: { filePath: string; onClose: () => void } | null;
   onClearHighlight: () => void;
   onSelectTab: (noteId: string) => void;
   onCloseTab: (noteId: string) => void;
@@ -113,7 +130,18 @@ interface MarkdownWorkspaceProps {
     diffLevel?: DiffGranularity;
     scope?: "selection" | "document";
     targetLanguage?: string;
+    providerId?: ProviderId;
+    onStreamChunk?: (partial: string) => void;
   }) => Promise<InlineRewriteResult>;
+  onRequestCritique?: (payload: {
+    markdown: string;
+    noteRelPath: string;
+    providerId?: ProviderId;
+  }) => Promise<{
+    comments: CritiqueCommentItem[];
+    providerUsed?: string;
+    fallbackWarning?: string;
+  }>;
   onUploadAttachment: (file: File) => Promise<string | null>;
   onOpenNoteById: (noteId: string, line?: number) => void;
   onOpenOrCreateWikiLink: (targetName: string) => void;
@@ -449,6 +477,10 @@ export function MarkdownWorkspace({
   writingPrompts,
   writingProfile,
   noteGDriveLink,
+  providers = [],
+  selectedProviderId,
+  onSelectProviderId,
+  localFileBanner,
   onClearHighlight,
   onSelectTab,
   onCloseTab,
@@ -459,6 +491,7 @@ export function MarkdownWorkspace({
   onTrashNote,
   onRenameNote,
   onInlineRewrite,
+  onRequestCritique,
   onUploadAttachment,
   onOpenNoteById,
   onOpenOrCreateWikiLink,
@@ -485,6 +518,36 @@ export function MarkdownWorkspace({
   // Zen Editor defaults: clean prose first, frontmatter folded & expandable
   const [frontmatterFolded, setFrontmatterFolded] = useState(true);
   const [activeCursorLine, setActiveCursorLine] = useState(1);
+  const [cursorOffset, setCursorOffset] = useState(0);
+
+  // In-Note Find & Replace State (Ctrl+F / Ctrl+H)
+  const [findOpen, setFindOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [replaceQuery, setReplaceQuery] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findRegex, setFindRegex] = useState(false);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+
+  // Compare with Another Note Modal State
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
+  const [compareFilter, setCompareFilter] = useState("");
+  const [compareLoading, setCompareLoading] = useState(false);
+
+  // Editorial Critique / Margin Comments State
+  const [critiqueOpen, setCritiqueOpen] = useState(false);
+  const [critiqueLoading, setCritiqueLoading] = useState(false);
+  const [critiqueComments, setCritiqueComments] = useState<CritiqueCommentItem[]>([]);
+  const [critiqueMeta, setCritiqueMeta] = useState<{
+    providerUsed?: string;
+    fallbackWarning?: string;
+  } | null>(null);
+  const [critiqueError, setCritiqueError] = useState("");
+
+  // Minimalist Focus Sprint Timer State
+  const [sprintPresetMin, setSprintPresetMin] = useState<15 | 25>(15);
+  const [sprintRemainingSec, setSprintRemainingSec] = useState(15 * 60);
+  const [sprintRunning, setSprintRunning] = useState(false);
 
   // Expandable Properties / Metadata Drawer
   const [propsExpanded, setPropsExpanded] = useState(false);
@@ -518,6 +581,7 @@ export function MarkdownWorkspace({
   const [rewriteInstruction, setRewriteInstruction] = useState("Proofread and polish clarity");
   const [rewriteResult, setRewriteResult] = useState<InlineRewriteResult | null>(null);
   const [rewriteLoading, setRewriteLoading] = useState(false);
+  const [streamingPreview, setStreamingPreview] = useState("");
   const [rewriteError, setRewriteError] = useState("");
 
   // Hover WikiLink Preview Popover
@@ -585,6 +649,8 @@ export function MarkdownWorkspace({
   }
 
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
@@ -593,6 +659,51 @@ export function MarkdownWorkspace({
   const editorVisibleValue =
     frontmatterFolded && fmSplit ? fmSplit.bodyAfterFm : draftContent;
   const lineNumberOffset = frontmatterFolded && fmSplit ? fmSplit.fmLineCount : 0;
+
+  const findMatches = useMemo(() => {
+    if (!findOpen || !findQuery) return [];
+    return findMatchesInText(editorVisibleValue, findQuery, {
+      caseSensitive: findCaseSensitive,
+      regex: findRegex,
+    });
+  }, [findOpen, findQuery, editorVisibleValue, findCaseSensitive, findRegex]);
+
+  const safeActiveMatchIndex =
+    findMatches.length > 0
+      ? ((activeMatchIndex % findMatches.length) + findMatches.length) %
+        findMatches.length
+      : 0;
+
+  const useLayeredBackdrop =
+    viewMode === "zen" &&
+    editorVisibleValue.length > 0 &&
+    (typography.focusParagraph ||
+      typography.liveSyntax ||
+      (findOpen && findMatches.length > 0));
+
+  const backdropHtml = useMemo(() => {
+    if (!useLayeredBackdrop) return "";
+    return buildEditorBackdropHtml({
+      text: editorVisibleValue,
+      cursorOffset,
+      cursorLineIndex: Math.max(0, activeCursorLine - lineNumberOffset - 1),
+      focusParagraph: typography.focusParagraph,
+      liveSyntax: typography.liveSyntax,
+      findMatches: findOpen ? findMatches : [],
+      activeMatchIndex: safeActiveMatchIndex,
+    });
+  }, [
+    useLayeredBackdrop,
+    editorVisibleValue,
+    cursorOffset,
+    activeCursorLine,
+    lineNumberOffset,
+    typography.focusParagraph,
+    typography.liveSyntax,
+    findOpen,
+    findMatches,
+    safeActiveMatchIndex,
+  ]);
 
   useEffect(() => {
     setRenamingOpen(false);
@@ -603,6 +714,9 @@ export function MarkdownWorkspace({
     setSelectionInfo(null);
     setAiMenuOpen(false);
     setMoreMenuOpen(false);
+    setCompareModalOpen(false);
+    setCursorOffset(0);
+    setActiveCursorLine(1);
   }, [activeNote?.id]);
 
   // Focus editor cursor when citation highlight changes
@@ -624,7 +738,9 @@ export function MarkdownWorkspace({
     const approxY = Math.max(0, (relLine - 4) * 21);
     ta.scrollTop = approxY;
     if (gutterRef.current) gutterRef.current.scrollTop = approxY;
+    if (backdropRef.current) backdropRef.current.scrollTop = approxY;
     setActiveCursorLine(highlightLines.start);
+    setCursorOffset(offset);
   }, [highlightLines, activeNote?.id]);
 
   function syncSelectionInfo(ta: HTMLTextAreaElement) {
@@ -641,6 +757,86 @@ export function MarkdownWorkspace({
     setSelectionInfo(null);
   }
 
+  // Sprint timer countdown effect
+  useEffect(() => {
+    if (!sprintRunning) return;
+    const id = window.setInterval(() => {
+      setSprintRemainingSec((prev) => {
+        if (prev <= 1) {
+          setSprintRunning(false);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sprintRunning]);
+
+  async function runEditorialCritique() {
+    if (!activeNote || !onRequestCritique) return;
+    setAiMenuOpen(false);
+    setCritiqueOpen(true);
+    setCritiqueLoading(true);
+    setCritiqueError("");
+    try {
+      const res = await onRequestCritique({
+        markdown: draftContent,
+        noteRelPath: activeNote.relPath,
+        providerId: selectedProviderId,
+      });
+      setCritiqueComments(res.comments || []);
+      setCritiqueMeta({
+        providerUsed: res.providerUsed,
+        fallbackWarning: res.fallbackWarning,
+      });
+    } catch (err) {
+      setCritiqueError(err instanceof Error ? err.message : "Editorial critique failed");
+    } finally {
+      setCritiqueLoading(false);
+    }
+  }
+
+  async function applyCritiqueFix(item: CritiqueCommentItem) {
+    if (!activeNote) return;
+    const idx = draftContent.indexOf(item.quote);
+    const start = idx >= 0 ? idx : fmSplit ? fmSplit.rawFmWithNewline.length : 0;
+    const end = idx >= 0 ? idx + item.quote.length : draftContent.length;
+    const targetText = idx >= 0 ? item.quote : draftContent.slice(start, end);
+
+    if (item.suggestion && idx >= 0) {
+      // Open direct inline tracked-changes diff for the exact suggested fix
+      setRewriteOpen(false);
+      setRewriteError("");
+      setRewriteInstruction(`Critique (${item.category}): ${item.comment}`);
+      setRewriteRange({
+        start,
+        end,
+        selectedText: targetText,
+        scope: "selection",
+      });
+      setRewriteResult({
+        replacementText: item.suggestion,
+        diffPreview: "",
+        diffLevel: "word",
+        providerUsed: critiqueMeta?.providerUsed || "editorial-critique",
+      });
+      setCritiqueComments((prev) => prev.filter((c) => c.id !== item.id));
+      return;
+    }
+
+    // No drop-in suggestion: run AI rewrite on the quoted passage using the critique feedback
+    await triggerAiRewriteOnRange(
+      {
+        start,
+        end,
+        selectedText: targetText,
+        scope: idx >= 0 ? "selection" : "document",
+      },
+      `Address editorial critique (${item.category}): ${item.comment}`,
+    );
+    setCritiqueComments((prev) => prev.filter((c) => c.id !== item.id));
+  }
+
   async function triggerAiRewriteOnRange(
     range: { start: number; end: number; selectedText: string; scope: "selection" | "document" },
     instruction: string,
@@ -654,6 +850,7 @@ export function MarkdownWorkspace({
     setRewriteRange(range);
     setRewriteInstruction(instruction);
     setRewriteLoading(true);
+    setStreamingPreview("");
     setRewriteError("");
     try {
       const result = await onInlineRewrite({
@@ -663,6 +860,8 @@ export function MarkdownWorkspace({
         scope: range.scope,
         targetLanguage,
         diffLevel: diffLevel || writingProfile?.defaultDiffLevel || "word",
+        providerId: selectedProviderId,
+        onStreamChunk: (partial) => setStreamingPreview(partial),
       });
       setRewriteResult(result);
     } catch (err) {
@@ -670,6 +869,7 @@ export function MarkdownWorkspace({
       setRewriteOpen(true);
     } finally {
       setRewriteLoading(false);
+      setStreamingPreview("");
     }
   }
 
@@ -738,7 +938,118 @@ export function MarkdownWorkspace({
     setRewriteOpen(true);
   }
 
-  // Ctrl+S and Ctrl+I shortcuts inside workspace
+  function openFindBar(withReplace = false) {
+    if (!activeNote) return;
+    if (viewMode === "preview" || viewMode === "graph") {
+      setViewMode("zen");
+    }
+    const ta = editorRef.current;
+    if (ta && ta.selectionStart !== ta.selectionEnd) {
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      if (sel.length > 0 && !sel.includes("\n") && sel.length <= 120) {
+        setFindQuery(sel);
+        setActiveMatchIndex(0);
+      }
+    }
+    setFindOpen(true);
+    if (withReplace) setReplaceOpen(true);
+    setTimeout(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    }, 0);
+  }
+
+  function jumpToMatch(index: number) {
+    if (findMatches.length === 0) return;
+    const wrapped = ((index % findMatches.length) + findMatches.length) % findMatches.length;
+    setActiveMatchIndex(wrapped);
+    const m = findMatches[wrapped];
+    const ta = editorRef.current;
+    if (!ta || !m) return;
+    const relLine = editorVisibleValue.slice(0, m.start).split(/\r?\n/).length;
+    const lhPx = Math.round(typography.fontSize * typography.lineHeight * 100) / 100;
+    const targetTop = Math.max(0, (relLine - 5) * lhPx);
+    ta.scrollTop = targetTop;
+    if (backdropRef.current) backdropRef.current.scrollTop = targetTop;
+    if (gutterRef.current) gutterRef.current.scrollTop = targetTop;
+    setCursorOffset(m.start);
+    setActiveCursorLine(lineNumberOffset + relLine);
+  }
+
+  function replaceCurrentMatch() {
+    if (findMatches.length === 0) return;
+    const m = findMatches[safeActiveMatchIndex];
+    if (!m) return;
+    const nextVisible =
+      editorVisibleValue.slice(0, m.start) + replaceQuery + editorVisibleValue.slice(m.end);
+    handleVisibleEditorChange(nextVisible);
+  }
+
+  function replaceAllMatches() {
+    if (findMatches.length === 0) return;
+    let nextVisible = "";
+    let lastPos = 0;
+    for (const m of findMatches) {
+      nextVisible += editorVisibleValue.slice(lastPos, m.start) + replaceQuery;
+      lastPos = m.end;
+    }
+    nextVisible += editorVisibleValue.slice(lastPos);
+    handleVisibleEditorChange(nextVisible);
+    setActiveMatchIndex(0);
+  }
+
+  function openVersionDiff(v: VersionItem) {
+    setSelectedVersion(null);
+    setRewriteOpen(false);
+    setRewriteError("");
+    setRewriteInstruction(
+      `Snapshot diff: ${v.summary} (${new Date(v.created_at).toLocaleString()})`,
+    );
+    setRewriteRange({
+      start: 0,
+      end: draftContent.length,
+      selectedText: draftContent,
+      scope: "document",
+    });
+    setRewriteResult({
+      replacementText: v.content,
+      diffPreview: "",
+      diffLevel: writingProfile?.defaultDiffLevel || "word",
+      providerUsed: "snapshot-diff",
+    });
+  }
+
+  async function openCompareWithNote(target: NoteSummary) {
+    setCompareLoading(true);
+    try {
+      const res = await fetch(
+        `/api/notes?workspaceSlug=${encodeURIComponent(workspaceSlug)}&noteId=${encodeURIComponent(target.id)}`,
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const otherBody = (data.note?.body as string) ?? "";
+      setCompareModalOpen(false);
+      setRewriteOpen(false);
+      setRewriteError("");
+      setRewriteInstruction(`Compare with [[${target.title}]] (${target.relPath})`);
+      setRewriteRange({
+        start: 0,
+        end: draftContent.length,
+        selectedText: draftContent,
+        scope: "document",
+      });
+      setRewriteResult({
+        replacementText: otherBody,
+        diffPreview: "",
+        diffLevel: writingProfile?.defaultDiffLevel || "word",
+        providerUsed: "note-compare",
+      });
+    } finally {
+      setCompareLoading(false);
+    }
+  }
+
+  // Ctrl+S, Ctrl+I, Ctrl+F, Ctrl+H shortcuts inside workspace
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
@@ -749,6 +1060,20 @@ export function MarkdownWorkspace({
           e.preventDefault();
           openInlineRewriteFromCursor();
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        if (activeNote) {
+          e.preventDefault();
+          openFindBar(false);
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
+        if (activeNote) {
+          e.preventDefault();
+          openFindBar(true);
+        }
+      } else if (e.key === "Escape" && findOpen) {
+        e.preventDefault();
+        setFindOpen(false);
+        editorRef.current?.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -880,8 +1205,19 @@ export function MarkdownWorkspace({
   }, [previewHtml, draftContent, workspaceNotes, onOpenNoteById, onOpenOrCreateWikiLink, onToggleCheckboxLine]);
 
   function syncCursorLine(ta: HTMLTextAreaElement) {
-    const relLine = ta.value.slice(0, ta.selectionStart).split(/\r?\n/).length;
+    const pos = ta.selectionStart;
+    const relLine = ta.value.slice(0, pos).split(/\r?\n/).length;
+    setCursorOffset(pos);
     setActiveCursorLine(lineNumberOffset + relLine);
+    if (typography.typewriterMode && viewMode === "zen") {
+      const lhPx = Math.round(typography.fontSize * typography.lineHeight * 100) / 100;
+      const desiredTop = Math.max(0, (relLine - 1) * lhPx);
+      if (Math.abs(ta.scrollTop - desiredTop) > lhPx * 0.6) {
+        ta.scrollTop = desiredTop;
+        if (backdropRef.current) backdropRef.current.scrollTop = desiredTop;
+        if (gutterRef.current) gutterRef.current.scrollTop = desiredTop;
+      }
+    }
   }
 
   function handleVisibleEditorChange(visibleNext: string) {
@@ -1036,6 +1372,7 @@ export function MarkdownWorkspace({
     const instruction = (customInstruction ?? rewriteInstruction).trim() || "Polish clarity";
     setRewriteInstruction(instruction);
     setRewriteLoading(true);
+    setStreamingPreview("");
     setRewriteError("");
     try {
       const result = await onInlineRewrite({
@@ -1045,6 +1382,8 @@ export function MarkdownWorkspace({
         scope: rewriteRange.scope,
         targetLanguage,
         diffLevel: diffLevel || writingProfile?.defaultDiffLevel || "word",
+        providerId: selectedProviderId,
+        onStreamChunk: (partial) => setStreamingPreview(partial),
       });
       setRewriteResult(result);
       setRewriteOpen(false);
@@ -1052,6 +1391,7 @@ export function MarkdownWorkspace({
       setRewriteError(err instanceof Error ? err.message : "Inline rewrite failed");
     } finally {
       setRewriteLoading(false);
+      setStreamingPreview("");
     }
   }
 
@@ -1311,11 +1651,47 @@ export function MarkdownWorkspace({
             </button>
 
             {aiMenuOpen && (
-              <div className="absolute right-0 mt-1.5 z-40 w-72 rounded-xl border border-zinc-800 bg-[#111114] shadow-2xl p-1.5 text-xs space-y-1">
+              <div className="absolute right-0 mt-1.5 z-40 w-76 rounded-xl border border-zinc-800 bg-[#111114] shadow-2xl p-1.5 text-xs space-y-1">
+                {providers.length > 0 && onSelectProviderId && (
+                  <div className="px-2 py-1.5 border-b border-zinc-800/80 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 shrink-0">
+                      <Cpu className="w-3 h-3" /> Engine
+                    </span>
+                    <select
+                      aria-label="AI Writing Engine"
+                      value={selectedProviderId || "local-hybrid"}
+                      onChange={(e) => onSelectProviderId(e.target.value as ProviderId)}
+                      className="flex-1 min-w-0 bg-zinc-950 border border-zinc-800 rounded-md px-2 py-0.5 text-[11px] text-zinc-200 focus:outline-none focus:border-zinc-500"
+                    >
+                      {providers.map((prov) => (
+                        <option key={prov.id} value={prov.id}>
+                          {prov.name}
+                          {!prov.available && prov.id !== "local-hybrid" ? " (offline)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {onRequestCritique && (
+                  <button
+                    type="button"
+                    disabled={critiqueLoading}
+                    onClick={runEditorialCritique}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800/80 text-zinc-100 flex items-center justify-between gap-2 cursor-pointer border-b border-zinc-800/60 pb-2 mb-0.5"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <MessageSquareQuote className="w-3.5 h-3.5 text-zinc-400" />
+                      {critiqueLoading ? "Reviewing…" : "Critique / Margin Comments"}
+                    </span>
+                    <span className="text-[10px] font-mono text-zinc-500">REVIEW</span>
+                  </button>
+                )}
+
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                   Run on Document (Tracked Diff)
                 </div>
-                <div className="max-h-64 overflow-y-auto space-y-0.5">
+                <div className="max-h-56 overflow-y-auto space-y-0.5">
                   {writingPrompts.slice(0, 12).map((p) => (
                     <button
                       key={p.id}
@@ -1413,6 +1789,32 @@ export function MarkdownWorkspace({
 
             {moreMenuOpen && (
               <div className="absolute right-0 mt-1.5 z-40 w-56 rounded-xl border border-zinc-800 bg-[#111114] shadow-2xl p-1.5 text-xs space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    openFindBar(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Search className="w-3.5 h-3.5 text-zinc-400" />
+                    Find &amp; Replace
+                  </span>
+                  <kbd className="text-[10px] font-mono text-zinc-500">Ctrl+F</kbd>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setCompareFilter("");
+                    setCompareModalOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                >
+                  <GitCompareArrows className="w-3.5 h-3.5 text-zinc-400" />
+                  Compare with Note…
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1794,8 +2196,68 @@ export function MarkdownWorkspace({
         </div>
       )}
 
+      {/* Standalone Local Markdown File Banner (Electron Desktop) */}
+      {localFileBanner && (
+        <div className="px-4 sm:px-6 py-1.5 border-b border-zinc-800/70 bg-zinc-950/80 flex items-center justify-between gap-2 text-[11px] shrink-0">
+          <div className="flex items-center gap-2 min-w-0 text-zinc-300">
+            <HardDrive className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            <span className="font-mono text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 shrink-0">
+              Local File
+            </span>
+            <span className="font-mono text-[11px] text-zinc-400 truncate">
+              {localFileBanner.filePath}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={localFileBanner.onClose}
+            className="text-[11px] text-zinc-400 hover:text-zinc-100 px-2 py-0.5 rounded hover:bg-zinc-800 cursor-pointer shrink-0"
+          >
+            Return to Vault
+          </button>
+        </div>
+      )}
+
+      {/* Minimalist 2px Writing Target Progress Hairline */}
+      {typography.wordGoal > 0 && (
+        <div
+          className="h-[2px] w-full zen-hairline-track overflow-hidden shrink-0"
+          title={`Writing Target: ${writingMetrics.wordCount} / ${typography.wordGoal} words (${Math.min(
+            100,
+            Math.round((writingMetrics.wordCount / typography.wordGoal) * 100),
+          )}%)`}
+        >
+          <div
+            className="h-full zen-hairline-fill transition-all duration-300"
+            style={{
+              width: `${Math.min(100, (writingMetrics.wordCount / typography.wordGoal) * 100)}%`,
+            }}
+          />
+        </div>
+      )}
+
       {/* Main Editor / Inline Diff Review / Preview / Local Graph Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Live Streaming Rewrite Progress Banner */}
+        {rewriteLoading && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 max-w-md w-[90%] zen-floating-bar rounded-xl px-3.5 py-2 text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2 text-zinc-200">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Sparkles className="w-3.5 h-3.5 animate-pulse" />
+                Streaming editorial edit…
+              </span>
+              <span className="text-[10px] font-mono text-zinc-500">
+                {streamingPreview.length > 0 ? `${streamingPreview.length} chars` : selectedProviderId || "local-hybrid"}
+              </span>
+            </div>
+            {streamingPreview && (
+              <div className="text-[11px] text-zinc-400 font-mono truncate">
+                {streamingPreview.slice(-96)}
+              </div>
+            )}
+          </div>
+        )}
+
         {activeDiffReview && rewriteRange && rewriteResult ? (
           <InlineDiffReview
             originalText={rewriteRange.selectedText}
@@ -2000,53 +2462,229 @@ export function MarkdownWorkspace({
                   )}
 
                   {/* Centered Zen Writing Surface */}
-                  <div className="flex-1 min-w-0 min-h-0 flex justify-center overflow-hidden bg-[#0b0b0e]">
-                    <textarea
-                      ref={editorRef}
-                      value={editorVisibleValue}
-                      onChange={(e) => handleVisibleEditorChange(e.target.value)}
-                      onKeyDown={handleEditorKeyDown}
-                      onClick={(e) => {
-                        syncCursorLine(e.currentTarget);
-                        syncSelectionInfo(e.currentTarget);
-                      }}
-                      onMouseUp={(e) => syncSelectionInfo(e.currentTarget)}
-                      onKeyUp={(e) => {
-                        syncCursorLine(e.currentTarget);
-                        syncSelectionInfo(e.currentTarget);
-                      }}
-                      onSelect={(e) => syncSelectionInfo(e.currentTarget)}
-                      onScroll={(e) => {
-                        if (gutterRef.current) {
-                          gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-                        }
-                      }}
-                      onDrop={async (e) => {
-                        const file = e.dataTransfer?.files?.[0];
-                        if (file && !file.name.endsWith(".md")) {
-                          e.preventDefault();
-                          const embed = await onUploadAttachment(file);
-                          if (embed) insertAtCursor(`\n${embed}\n`);
-                        }
-                      }}
-                      spellCheck
-                      placeholder="Start writing… Highlight any text for AI inline edits, type / for blocks, or [[ to link notes."
-                      className={`w-full h-full resize-none bg-transparent py-7 px-6 sm:px-10 text-zinc-100 placeholder:text-zinc-600 focus:outline-none overflow-y-auto ${editorFontClass} ${
-                        viewMode === "split" ? "whitespace-pre overflow-x-auto" : "whitespace-pre-wrap"
-                      }`}
+                  <div className="flex-1 min-w-0 min-h-0 flex justify-center overflow-hidden bg-[#0b0b0e] relative">
+                    {/* Floating In-Note Find & Replace Bar (Ctrl+F / Ctrl+H) */}
+                    {findOpen && (
+                      <div className="absolute top-3 right-4 z-30 w-80 sm:w-96 zen-floating-bar rounded-xl p-2 space-y-1.5 text-xs">
+                        <div className="flex items-center gap-1">
+                          <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0 ml-1" />
+                          <input
+                            ref={findInputRef}
+                            value={findQuery}
+                            onChange={(e) => {
+                              setFindQuery(e.target.value);
+                              setActiveMatchIndex(0);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                jumpToMatch(
+                                  e.shiftKey
+                                    ? safeActiveMatchIndex - 1
+                                    : safeActiveMatchIndex + 1,
+                                );
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setFindOpen(false);
+                                editorRef.current?.focus();
+                              }
+                            }}
+                            placeholder="Find in document…"
+                            className="flex-1 min-w-0 bg-transparent px-1.5 py-0.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                          />
+                          <span className="text-[10px] font-mono text-zinc-500 tabular-nums px-1 shrink-0">
+                            {findMatches.length > 0
+                              ? `${safeActiveMatchIndex + 1}/${findMatches.length}`
+                              : findQuery
+                                ? "0/0"
+                                : ""}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setFindCaseSensitive((v) => !v)}
+                            title="Match Case"
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
+                              findCaseSensitive
+                                ? "bg-zinc-200 text-zinc-950 font-semibold"
+                                : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                            }`}
+                          >
+                            Aa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFindRegex((v) => !v)}
+                            title="Use Regular Expression"
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
+                              findRegex
+                                ? "bg-zinc-200 text-zinc-950 font-semibold"
+                                : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                            }`}
+                          >
+                            .*
+                          </button>
+                          <button
+                            type="button"
+                            disabled={findMatches.length === 0}
+                            onClick={() => jumpToMatch(safeActiveMatchIndex - 1)}
+                            title="Previous Match (Shift+Enter)"
+                            className="p-1 rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={findMatches.length === 0}
+                            onClick={() => jumpToMatch(safeActiveMatchIndex + 1)}
+                            title="Next Match (Enter)"
+                            className="p-1 rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReplaceOpen((v) => !v)}
+                            title="Toggle Replace (Ctrl+H)"
+                            className={`p-1 rounded cursor-pointer ${
+                              replaceOpen
+                                ? "bg-zinc-800 text-zinc-100"
+                                : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                            }`}
+                          >
+                            <Replace className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFindOpen(false);
+                              editorRef.current?.focus();
+                            }}
+                            title="Close (Esc)"
+                            className="p-1 rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {replaceOpen && (
+                          <div className="flex items-center gap-1 pt-1 border-t border-zinc-800/80">
+                            <input
+                              value={replaceQuery}
+                              onChange={(e) => setReplaceQuery(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  replaceCurrentMatch();
+                                }
+                              }}
+                              placeholder="Replace with…"
+                              className="flex-1 min-w-0 bg-zinc-950/70 border border-zinc-800 rounded-md px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={findMatches.length === 0}
+                              onClick={replaceCurrentMatch}
+                              className="px-2 py-1 rounded-md border border-zinc-700 bg-zinc-900 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+                            >
+                              Replace
+                            </button>
+                            <button
+                              type="button"
+                              disabled={findMatches.length === 0}
+                              onClick={replaceAllMatches}
+                              className="px-2 py-1 rounded-md zen-btn-primary font-semibold text-[11px] disabled:opacity-40 cursor-pointer"
+                            >
+                              All
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div
+                      className="relative w-full h-full"
                       style={{
                         maxWidth: viewMode === "zen" ? editorMeasureStyle : "100%",
-                        fontSize: `${typography.fontSize}px`,
-                        lineHeight: typography.lineHeight,
                       }}
-                    />
+                    >
+                      {useLayeredBackdrop && (
+                        <div
+                          ref={backdropRef}
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute inset-0 w-full h-full px-6 sm:px-10 text-zinc-100 overflow-y-auto whitespace-pre-wrap break-words ${editorFontClass} ${
+                            typography.typewriterMode && viewMode === "zen" ? "" : "py-7"
+                          }`}
+                          style={{
+                            fontSize: `${typography.fontSize}px`,
+                            lineHeight: typography.lineHeight,
+                            ...(typography.typewriterMode && viewMode === "zen"
+                              ? { paddingTop: "38vh", paddingBottom: "46vh" }
+                              : {}),
+                          }}
+                          dangerouslySetInnerHTML={{ __html: backdropHtml }}
+                        />
+                      )}
+
+                      <textarea
+                        ref={editorRef}
+                        value={editorVisibleValue}
+                        onChange={(e) => handleVisibleEditorChange(e.target.value)}
+                        onKeyDown={handleEditorKeyDown}
+                        onClick={(e) => {
+                          syncCursorLine(e.currentTarget);
+                          syncSelectionInfo(e.currentTarget);
+                        }}
+                        onMouseUp={(e) => syncSelectionInfo(e.currentTarget)}
+                        onKeyUp={(e) => {
+                          syncCursorLine(e.currentTarget);
+                          syncSelectionInfo(e.currentTarget);
+                        }}
+                        onSelect={(e) => syncSelectionInfo(e.currentTarget)}
+                        onScroll={(e) => {
+                          const top = e.currentTarget.scrollTop;
+                          if (gutterRef.current) gutterRef.current.scrollTop = top;
+                          if (backdropRef.current) backdropRef.current.scrollTop = top;
+                        }}
+                        onDrop={async (e) => {
+                          const file = e.dataTransfer?.files?.[0];
+                          if (file && !file.name.endsWith(".md")) {
+                            e.preventDefault();
+                            const embed = await onUploadAttachment(file);
+                            if (embed) insertAtCursor(`\n${embed}\n`);
+                          }
+                        }}
+                        spellCheck
+                        placeholder="Start writing… Highlight any text for AI inline edits, type / for blocks, or [[ to link notes."
+                        className={`relative z-10 w-full h-full resize-none bg-transparent px-6 sm:px-10 placeholder:text-zinc-600 focus:outline-none overflow-y-auto ${editorFontClass} ${
+                          useLayeredBackdrop ? "zen-editor-textarea-layered" : "text-zinc-100"
+                        } ${
+                          typography.typewriterMode && viewMode === "zen" ? "" : "py-7"
+                        } ${
+                          viewMode === "split"
+                            ? "whitespace-pre overflow-x-auto"
+                            : "whitespace-pre-wrap break-words"
+                        }`}
+                        style={{
+                          fontSize: `${typography.fontSize}px`,
+                          lineHeight: typography.lineHeight,
+                          ...(typography.typewriterMode && viewMode === "zen"
+                            ? { paddingTop: "38vh", paddingBottom: "46vh" }
+                            : {}),
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
 
-                {/* Paragraph Focus Hint Pill (when Focus Mode is active in Zen view) */}
-                {typography.focusParagraph && viewMode === "zen" && (
-                  <div className="pointer-events-none absolute bottom-3 right-4 px-2.5 py-1 rounded-full border border-emerald-500/25 bg-zinc-950/80 text-[10px] text-emerald-300/90 font-mono">
-                    Focus Line {activeCursorLine}
+                {/* Paragraph Focus / Typewriter Indicator Pill */}
+                {(typography.focusParagraph || typography.typewriterMode) && viewMode === "zen" && (
+                  <div className="pointer-events-none absolute bottom-3 right-4 px-2.5 py-1 rounded-full border border-zinc-800 bg-zinc-950/85 text-[10px] text-zinc-400 font-mono">
+                    {[
+                      typography.focusParagraph ? `Focus L${activeCursorLine}` : null,
+                      typography.typewriterMode ? "Typewriter" : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </div>
                 )}
 
@@ -2152,14 +2790,117 @@ export function MarkdownWorkspace({
             )}
           </>
         )}
+
+        {/* Editorial Critique / Margin Comments Side Drawer */}
+        {critiqueOpen && (
+          <aside className="w-80 xl:w-88 shrink-0 border-l border-zinc-800/80 bg-[#0d0d11] flex flex-col min-h-0 z-20">
+            <div className="px-3.5 py-2.5 border-b border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <MessageSquareQuote className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+                <span className="text-xs font-semibold text-zinc-100 truncate">
+                  Editorial Critique
+                </span>
+                <span className="text-[10px] font-mono text-zinc-500">
+                  ({critiqueComments.length})
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={critiqueLoading}
+                  onClick={runEditorialCritique}
+                  title="Re-run editorial review"
+                  className="px-2 py-0.5 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-[10px] text-zinc-300 cursor-pointer disabled:opacity-50"
+                >
+                  {critiqueLoading ? "…" : "Re-scan"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCritiqueOpen(false)}
+                  className="p-1 rounded text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {critiqueMeta?.fallbackWarning && (
+              <div className="px-3 py-1.5 border-b border-zinc-800/70 bg-zinc-950/60 text-[10px] text-zinc-400">
+                {critiqueMeta.fallbackWarning}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+              {critiqueLoading ? (
+                <div className="py-10 text-center text-zinc-500 text-xs">
+                  Analyzing prose structure, clarity, and conciseness…
+                </div>
+              ) : critiqueError ? (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-300 text-[11px]">
+                  {critiqueError}
+                </div>
+              ) : critiqueComments.length === 0 ? (
+                <div className="py-10 text-center text-zinc-500 text-xs space-y-1">
+                  <p>No active margin notes.</p>
+                  <p className="text-[11px]">Click Re-scan after editing to review again.</p>
+                </div>
+              ) : (
+                critiqueComments.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border zen-critique-card p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 text-[9px] font-mono uppercase tracking-wider text-zinc-300">
+                        {item.category}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCritiqueComments((prev) => prev.filter((c) => c.id !== item.id))
+                        }
+                        title="Dismiss comment"
+                        className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <blockquote className="border-l-2 border-zinc-700 pl-2 text-[11px] font-mono text-zinc-400 line-clamp-3">
+                      “{item.quote}”
+                    </blockquote>
+                    <p className="text-[11px] text-zinc-200 leading-relaxed">{item.comment}</p>
+                    {item.suggestion && (
+                      <div className="rounded-md border zen-critique-suggestion px-2 py-1 text-[11px] font-mono">
+                        &rarr; {item.suggestion}
+                      </div>
+                    )}
+                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => applyCritiqueFix(item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md zen-btn-primary font-semibold text-[10px] cursor-pointer"
+                      >
+                        <Wand2 className="w-3 h-3" />
+                        Fix Inline
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </aside>
+        )}
       </div>
 
       {/* Calm Zen Status & Connections Footer */}
       <div className="border-t border-zinc-800/70 bg-[#0d0d11] shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-[11px]">
-          {/* Left: Real-time Writing Metrics & Glossary Consistency */}
+          {/* Left: Real-time Writing Metrics, Target, Sprint Timer & Glossary */}
           <div className="flex items-center gap-3 text-zinc-500 tabular-nums">
-            <span>{writingMetrics.wordCount} words</span>
+            <span>
+              {writingMetrics.wordCount}
+              {typography.wordGoal > 0 ? ` / ${typography.wordGoal}` : ""} words
+            </span>
             <span className="hidden sm:inline">{writingMetrics.readingTimeMin} min read</span>
             <span
               className="hidden md:inline"
@@ -2167,6 +2908,61 @@ export function MarkdownWorkspace({
             >
               {writingMetrics.readabilityLabel}
             </span>
+
+            {/* Minimalist Focus Sprint Timer */}
+            <div className="hidden sm:inline-flex items-center gap-1 border-l border-zinc-800/80 pl-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (sprintRemainingSec === 0) {
+                    setSprintRemainingSec(sprintPresetMin * 60);
+                    setSprintRunning(true);
+                  } else {
+                    setSprintRunning((v) => !v);
+                  }
+                }}
+                title={sprintRunning ? "Pause focus sprint" : "Start writing sprint"}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] transition cursor-pointer ${
+                  sprintRunning
+                    ? "bg-zinc-800 text-zinc-100 font-semibold"
+                    : "text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900"
+                }`}
+              >
+                <Timer className="w-3 h-3" />
+                <span>
+                  {String(Math.floor(sprintRemainingSec / 60)).padStart(2, "0")}:
+                  {String(sprintRemainingSec % 60).padStart(2, "0")}
+                </span>
+              </button>
+              {!sprintRunning && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPreset: 15 | 25 = sprintPresetMin === 15 ? 25 : 15;
+                    setSprintPresetMin(nextPreset);
+                    setSprintRemainingSec(nextPreset * 60);
+                  }}
+                  title="Switch sprint preset (15m / 25m)"
+                  className="text-[10px] font-mono text-zinc-600 hover:text-zinc-300 px-1 cursor-pointer"
+                >
+                  {sprintPresetMin}m
+                </button>
+              )}
+              {(sprintRunning || sprintRemainingSec !== sprintPresetMin * 60) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSprintRunning(false);
+                    setSprintRemainingSec(sprintPresetMin * 60);
+                  }}
+                  title="Reset sprint timer"
+                  className="text-zinc-600 hover:text-zinc-200 p-0.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+
             {writingProfile && writingProfile.styleGuide !== "none" && (
               <button
                 type="button"
@@ -2197,6 +2993,27 @@ export function MarkdownWorkspace({
 
           {/* Right: Discreet Connected Knowledge Inspector Toggles */}
           <div className="flex items-center gap-1 overflow-x-auto">
+            {onRequestCritique && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (critiqueOpen) setCritiqueOpen(false);
+                  else if (critiqueComments.length > 0) setCritiqueOpen(true);
+                  else runEditorialCritique();
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition cursor-pointer shrink-0 ${
+                  critiqueOpen
+                    ? "bg-zinc-800 text-zinc-100 font-medium"
+                    : "text-zinc-500 hover:text-zinc-200"
+                }`}
+                title="Editorial Critique & Margin Comments"
+              >
+                <MessageSquareQuote className="w-3 h-3" />
+                <span className="hidden sm:inline">
+                  Critique{critiqueComments.length > 0 ? ` (${critiqueComments.length})` : ""}
+                </span>
+              </button>
+            )}
             {(
               [
                 { id: "outline", label: `Outline (${headings.length})`, icon: ListTree },
@@ -2393,6 +3210,14 @@ export function MarkdownWorkspace({
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
+                          onClick={() => openVersionDiff(v)}
+                          title="Compare current draft against this snapshot with inline tracked diff"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <GitCompareArrows className="w-3 h-3" /> Diff
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setSelectedVersion(v)}
                           className="px-2 py-1 rounded border border-zinc-700 bg-zinc-900 text-zinc-300 hover:text-white cursor-pointer"
                         >
@@ -2456,6 +3281,13 @@ export function MarkdownWorkspace({
               </button>
               <button
                 type="button"
+                onClick={() => openVersionDiff(selectedVersion)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs text-zinc-100 cursor-pointer"
+              >
+                <GitCompareArrows className="w-3.5 h-3.5" /> Visual Diff
+              </button>
+              <button
+                type="button"
                 onClick={async () => {
                   const id = selectedVersion.id;
                   setSelectedVersion(null);
@@ -2465,6 +3297,77 @@ export function MarkdownWorkspace({
               >
                 Restore This Version
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Compare with Another Note Modal */}
+      {compareModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setCompareModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <GitCompareArrows className="w-4 h-4 text-zinc-300" />
+                <h3 className="font-semibold text-sm text-zinc-100">
+                  Compare with Another Note
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompareModalOpen(false)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-zinc-400">
+              Select a note to open an inline word/sentence tracked-changes diff against{" "}
+              <strong className="text-zinc-200">{activeNote.title}</strong>. You can cherry-pick any changes you want to adopt.
+            </p>
+            <input
+              value={compareFilter}
+              onChange={(e) => setCompareFilter(e.target.value)}
+              placeholder="Filter workspace notes…"
+              autoFocus
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
+            />
+            <div className="max-h-64 overflow-y-auto space-y-1">
+              {workspaceNotes
+                .filter(
+                  (n) =>
+                    !n.isTrashed &&
+                    n.id !== activeNote.id &&
+                    (!compareFilter.trim() ||
+                      n.title.toLowerCase().includes(compareFilter.toLowerCase()) ||
+                      n.relPath.toLowerCase().includes(compareFilter.toLowerCase())),
+                )
+                .slice(0, 30)
+                .map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    disabled={compareLoading}
+                    onClick={() => openCompareWithNote(n)}
+                    className="w-full text-left px-3 py-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 hover:bg-zinc-900 flex items-center justify-between gap-2 text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-zinc-100 font-medium truncate">{n.title}</div>
+                      <div className="text-[10px] font-mono text-zinc-500 truncate">
+                        {n.relPath}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                      {n.wordCount}w
+                    </span>
+                  </button>
+                ))}
             </div>
           </div>
         </div>

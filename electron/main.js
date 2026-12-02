@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, ipcMain, nativeTheme } = require("electron");
+const { app, BrowserWindow, Menu, shell, ipcMain, nativeTheme, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -7,6 +7,46 @@ const { fork } = require("node:child_process");
 
 let mainWindow = null;
 let serverProcess = null;
+const allowedExternalFiles = new Set();
+let pendingExternalFile = null;
+
+function isMarkdownLikeFile(filePath) {
+  return /\.(md|markdown|txt)$/i.test(String(filePath || ""));
+}
+
+function readExternalMarkdownFile(filePath) {
+  const resolved = path.resolve(filePath);
+  if (!isMarkdownLikeFile(resolved) || !fs.existsSync(resolved)) return null;
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile() || stat.size > 10 * 1024 * 1024) return null;
+  allowedExternalFiles.add(resolved);
+  return {
+    filePath: resolved,
+    name: path.basename(resolved),
+    content: fs.readFileSync(resolved, "utf8"),
+  };
+}
+
+function sendExternalFileToRenderer(filePath) {
+  const payload = readExternalMarkdownFile(filePath);
+  if (!payload) return false;
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.send("external-file-opened", payload);
+  } else {
+    pendingExternalFile = payload;
+  }
+  return true;
+}
+
+function extractMarkdownArg(argv) {
+  for (const arg of argv || []) {
+    if (!arg || arg.startsWith("-")) continue;
+    if (isMarkdownLikeFile(arg) && fs.existsSync(arg)) {
+      return path.resolve(arg);
+    }
+  }
+  return null;
+}
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -130,6 +170,35 @@ function setupIpc(dataDir) {
       version: app.getVersion(),
     };
   });
+
+  ipcMain.handle("open-local-file-dialog", async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: "Open Markdown File",
+      properties: ["openFile"],
+      filters: [
+        { name: "Markdown Files", extensions: ["md", "markdown", "txt"] },
+      ],
+    });
+    if (res.canceled || !res.filePaths?.[0]) {
+      return { canceled: true };
+    }
+    const payload = readExternalMarkdownFile(res.filePaths[0]);
+    if (!payload) return { canceled: true };
+    return { canceled: false, ...payload };
+  });
+
+  ipcMain.handle("save-local-file", async (_ev, { filePath, content }) => {
+    try {
+      const resolved = path.resolve(String(filePath || ""));
+      if (!allowedExternalFiles.has(resolved) || !isMarkdownLikeFile(resolved)) {
+        return { ok: false, error: "File path is not an authorized open Markdown file" };
+      }
+      fs.writeFileSync(resolved, String(content ?? ""), "utf8");
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Failed to save file" };
+    }
+  });
 }
 
 function buildMenu(dataDir) {
@@ -156,6 +225,22 @@ function buildMenu(dataDir) {
     {
       label: "Bestand",
       submenu: [
+        {
+          label: "Open Local Markdown File…",
+          accelerator: "CmdOrCtrl+Shift+O",
+          click: async () => {
+            const res = await dialog.showOpenDialog(mainWindow, {
+              title: "Open Markdown File",
+              properties: ["openFile"],
+              filters: [
+                { name: "Markdown Files", extensions: ["md", "markdown", "txt"] },
+              ],
+            });
+            if (!res.canceled && res.filePaths?.[0]) {
+              sendExternalFileToRenderer(res.filePaths[0]);
+            }
+          },
+        },
         {
           label: "Open Kluis in Verkenner",
           accelerator: "CmdOrCtrl+O",
@@ -237,6 +322,13 @@ async function createWindow() {
 
   nativeTheme.themeSource = "system";
 
+  const getOverlayColors = () =>
+    nativeTheme.shouldUseDarkColors
+      ? { color: "#111111", symbolColor: "#f5f5f5", height: 44 }
+      : { color: "#fafafa", symbolColor: "#111111", height: 44 };
+
+  const isMac = process.platform === "darwin";
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -244,6 +336,8 @@ async function createWindow() {
     minHeight: 640,
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0a0a0a" : "#ffffff",
     title: "CortexMD",
+    titleBarStyle: isMac ? "hiddenInset" : "hidden",
+    ...(isMac ? {} : { titleBarOverlay: getOverlayColors() }),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -251,12 +345,30 @@ async function createWindow() {
     },
   });
 
-  nativeTheme.on("updated", () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setBackgroundColor(
-        nativeTheme.shouldUseDarkColors ? "#0a0a0a" : "#ffffff",
-      );
+  const syncWindowTheme = (themeMode) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const isDark =
+      themeMode === "carbon"
+        ? true
+        : themeMode === "white"
+          ? false
+          : nativeTheme.shouldUseDarkColors;
+    mainWindow.setBackgroundColor(isDark ? "#0a0a0a" : "#ffffff");
+    if (!isMac && typeof mainWindow.setTitleBarOverlay === "function") {
+      mainWindow.setTitleBarOverlay({
+        color: isDark ? "#111111" : "#fafafa",
+        symbolColor: isDark ? "#f5f5f5" : "#111111",
+        height: 44,
+      });
     }
+  };
+
+  nativeTheme.on("updated", () => syncWindowTheme("system"));
+
+  ipcMain.removeHandler("set-window-theme");
+  ipcMain.handle("set-window-theme", (_ev, mode) => {
+    syncWindowTheme(mode);
+    return true;
   });
 
   // Handle external links in native system browser
@@ -268,23 +380,44 @@ async function createWindow() {
     return { action: "allow" };
   });
 
+  mainWindow.webContents.on("did-finish-load", () => {
+    if (pendingExternalFile && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("external-file-opened", pendingExternalFile);
+      pendingExternalFile = null;
+    }
+  });
+
   const appUrl = await startServer();
   await mainWindow.loadURL(appUrl);
+
+  const startupMd = extractMarkdownArg(process.argv.slice(1));
+  if (startupMd) {
+    sendExternalFileToRenderer(startupMd);
+  }
 
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
 }
 
+app.on("open-file", (event, filePath) => {
+  event.preventDefault();
+  sendExternalFileToRenderer(filePath);
+});
+
 const gotTheLock = app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_ev, argv) => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+    }
+    const mdArg = extractMarkdownArg(argv);
+    if (mdArg) {
+      sendExternalFileToRenderer(mdArg);
     }
   });
 

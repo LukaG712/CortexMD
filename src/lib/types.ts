@@ -466,7 +466,18 @@ export interface ZenTypographySettings {
   lineHeight: number; // 1.55 - 2.0
   measure: "narrow" | "medium" | "wide" | "full";
   focusParagraph: boolean;
+  typewriterMode: boolean;
+  liveSyntax: boolean;
   showLineNumbers: boolean;
+  wordGoal: number; // 0 = off
+}
+
+export interface CritiqueCommentItem {
+  id: string;
+  category: "clarity" | "conciseness" | "tone" | "structure" | "grammar";
+  quote: string;
+  comment: string;
+  suggestion: string;
 }
 
 export interface GDriveStatusItem {

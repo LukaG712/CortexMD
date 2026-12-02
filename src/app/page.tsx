@@ -105,12 +105,24 @@ const OFFLINE_QUEUE_KEY = "cortexmd_offline_queue_v1";
 const NOTE_CACHE_KEY = "cortexmd_note_cache_v1";
 const ZEN_TYPOGRAPHY_KEY = "cortexmd_zen_typography_v1";
 
+interface CortexDesktopBridge {
+  isDesktop?: boolean;
+  platform?: string;
+  setWindowTheme?: (mode: "system" | "carbon" | "white") => Promise<unknown>;
+  openLocalFileDialog?: () => Promise<{ canceled: boolean; filePath?: string; name?: string; content?: string }>;
+  saveLocalFile?: (filePath: string, content: string) => Promise<{ ok: boolean; error?: string }>;
+  onExternalFileOpened?: (cb: (payload: { filePath: string; name: string; content: string }) => void) => () => void;
+}
+
 const DEFAULT_ZEN_TYPOGRAPHY: ZenTypographySettings = {
   fontFamily: "grotesk",
   fontSize: 17,
   lineHeight: 1.75,
   measure: "medium",
   focusParagraph: false,
+  typewriterMode: false,
+  liveSyntax: true,
+  wordGoal: 0,
   showLineNumbers: false,
 };
 
@@ -122,6 +134,14 @@ export default function CortexMdPage() {
     role: string;
   } | null>(null);
   const [csrfToken, setCsrfToken] = useState("");
+  const [electronPlatform, setElectronPlatform] = useState<string | null>(null);
+  const [selectedProviderId, setSelectedProviderId] = useState<ProviderId>("local-hybrid");
+  const [localDesktopFile, setLocalDesktopFile] = useState<{
+    filePath: string;
+    name: string;
+    content: string;
+    dirty: boolean;
+  } | null>(null);
 
   // Layout state — Minimalist Zen Editor primary experience (AI Studio & PKM views tucked on demand)
   const [leftOpen, setLeftOpen] = useState(true);
@@ -295,9 +315,15 @@ export default function CortexMdPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Automatically sync with Windows / OS color-scheme changes in real time
+  // Automatically sync with Windows / OS color-scheme changes & Electron native titlebar overlay in real time
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const bridge = (window as unknown as { cortexDesktop?: CortexDesktopBridge }).cortexDesktop;
+    if (bridge?.isDesktop) {
+      setElectronPlatform(bridge.platform || "win32");
+      bridge.setWindowTheme?.(themePreference).catch(() => {});
+    }
+
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
 
     const applyResolved = () => {
@@ -337,6 +363,76 @@ export default function CortexMdPage() {
       return next;
     });
   }, []);
+
+  const handleSelectProviderId = useCallback((id: ProviderId) => {
+    setSelectedProviderId(id);
+    try {
+      window.localStorage.setItem("cortexmd_zen_provider_v1", id);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Hydrate preferred AI engine & subscribe to OS-opened local Markdown files in Electron
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const savedProv = window.localStorage.getItem("cortexmd_zen_provider_v1") as ProviderId | null;
+      if (savedProv) setSelectedProviderId(savedProv);
+    } catch {
+      // ignore
+    }
+    const bridge = (window as unknown as { cortexDesktop?: CortexDesktopBridge }).cortexDesktop;
+    if (!bridge?.onExternalFileOpened) return;
+    const unsub = bridge.onExternalFileOpened((payload) => {
+      setLocalDesktopFile({
+        filePath: payload.filePath,
+        name: payload.name,
+        content: payload.content,
+        dirty: false,
+      });
+      setMainView("notes");
+      notify(`Opened local file: ${payload.name}`);
+    });
+    return () => {
+      if (typeof unsub === "function") unsub();
+    };
+  }, [notify]);
+
+  const handleOpenLocalDesktopFile = useCallback(async () => {
+    const bridge = (window as unknown as { cortexDesktop?: CortexDesktopBridge }).cortexDesktop;
+    if (!bridge?.openLocalFileDialog) return;
+    const res = await bridge.openLocalFileDialog();
+    if (!res.canceled && res.filePath && res.name !== undefined) {
+      setLocalDesktopFile({
+        filePath: res.filePath,
+        name: res.name,
+        content: res.content ?? "",
+        dirty: false,
+      });
+      setMainView("notes");
+      notify(`Opened local file: ${res.name}`);
+    }
+  }, [notify]);
+
+  const saveLocalDesktopFile = useCallback(async () => {
+    if (!localDesktopFile) return;
+    const bridge = (window as unknown as { cortexDesktop?: CortexDesktopBridge }).cortexDesktop;
+    if (!bridge?.saveLocalFile) return;
+    setSaving(true);
+    try {
+      const res = await bridge.saveLocalFile(localDesktopFile.filePath, localDesktopFile.content);
+      if (res.ok) {
+        setLocalDesktopFile((prev) => (prev ? { ...prev, dirty: false } : null));
+        setLastSavedAt(Date.now());
+        notify(`Saved ${localDesktopFile.name} to disk`);
+      } else {
+        notify(res.error || "Failed to save local file");
+      }
+    } finally {
+      setSaving(false);
+    }
+  }, [localDesktopFile, notify]);
 
   const streakDays = useMemo(() => {
     const activeNotesList = notes.filter((n) => !n.isTrashed);
@@ -580,6 +676,7 @@ export default function CortexMdPage() {
       noteId: string,
       opts?: { workspaceSlug?: string; line?: number; endLine?: number },
     ) => {
+      setLocalDesktopFile(null);
       const slug = opts?.workspaceSlug || activeWorkspaceSlug;
       if (opts?.workspaceSlug && opts.workspaceSlug !== activeWorkspaceSlug) {
         setActiveWorkspaceSlug(opts.workspaceSlug);
@@ -1072,8 +1169,18 @@ export default function CortexMdPage() {
     <div className="h-screen w-screen flex flex-col bg-[#09090b] text-zinc-100 overflow-hidden">
       {/* Minimalist Zen Editor Top Bar (hidden in fullscreen Zen Mode) */}
       {!zenMode && (
-      <header className="h-11 px-3 border-b border-zinc-800/75 bg-[#0d0d11] flex items-center justify-between gap-2 shrink-0 relative z-30">
-        <div className="flex items-center gap-2 min-w-0">
+      <header
+        className={`h-11 px-3 border-b border-zinc-800/75 bg-[#0d0d11] flex items-center justify-between gap-2 shrink-0 relative z-30 ${
+          electronPlatform ? "electron-drag" : ""
+        } ${
+          electronPlatform === "win32" || electronPlatform === "linux"
+            ? "pr-36"
+            : electronPlatform === "darwin"
+              ? "pl-20"
+              : ""
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0 electron-no-drag">
           <button
             type="button"
             onClick={() => setLeftOpen((v) => !v)}
@@ -1113,7 +1220,7 @@ export default function CortexMdPage() {
         </div>
 
         {/* Center: Clean Search + Tucked PKM Views Dropdown */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 electron-no-drag">
           <button
             type="button"
             onClick={() => setCmdOpen(true)}
@@ -1208,7 +1315,7 @@ export default function CortexMdPage() {
         </div>
 
         {/* Right Controls: Typography/Theme, Writing Studio, Zen Focus, AI Studio */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 electron-no-drag">
           {/* Zen Typography & Appearance Popover */}
           <div className="relative">
             <button
@@ -1359,14 +1466,32 @@ export default function CortexMdPage() {
                   </div>
                 </div>
 
-                {/* Focus & Gutter Toggles */}
+                {/* Focus, Typewriter, Live Markdown & Gutter Toggles */}
                 <div className="space-y-1.5 pt-1 border-t border-zinc-800">
                   <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer">
-                    <span>Paragraph Focus Indicator</span>
+                    <span>Paragraph Focus Mode</span>
                     <input
                       type="checkbox"
                       checked={typography.focusParagraph}
                       onChange={(e) => updateTypography({ focusParagraph: e.target.checked })}
+                      className="accent-emerald-500"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer">
+                    <span>Typewriter Centering</span>
+                    <input
+                      type="checkbox"
+                      checked={typography.typewriterMode}
+                      onChange={(e) => updateTypography({ typewriterMode: e.target.checked })}
+                      className="accent-emerald-500"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer">
+                    <span>Live Markdown Styling</span>
+                    <input
+                      type="checkbox"
+                      checked={typography.liveSyntax}
+                      onChange={(e) => updateTypography({ liveSyntax: e.target.checked })}
                       className="accent-emerald-500"
                     />
                   </label>
@@ -1379,6 +1504,32 @@ export default function CortexMdPage() {
                       className="accent-emerald-500"
                     />
                   </label>
+                </div>
+
+                {/* Minimalist Writing Target Hairline */}
+                <div className="space-y-1.5 pt-2 border-t border-zinc-800">
+                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                    <span>Word Target Hairline</span>
+                    <span className="font-mono normal-case text-zinc-400">
+                      {typography.wordGoal > 0 ? `${typography.wordGoal} words` : "Off"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[0, 500, 1000, 2000].map((goal) => (
+                      <button
+                        key={goal}
+                        type="button"
+                        onClick={() => updateTypography({ wordGoal: goal })}
+                        className={`py-1 rounded-md border text-[10px] font-mono cursor-pointer ${
+                          typography.wordGoal === goal
+                            ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300 font-semibold"
+                            : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {goal === 0 ? "Off" : goal}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -1786,23 +1937,36 @@ export default function CortexMdPage() {
             </div>
 
             {/* Bottom Vault Actions */}
-            <div className="p-2.5 border-t border-zinc-800/80 flex items-center gap-1.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setImportModalOpen(true)}
-                className="flex-1 flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 py-1.5 cursor-pointer"
-              >
-                <Upload className="w-3 h-3 text-purple-400" />
-                Import Vault
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewWorkspaceModalOpen(true)}
-                className="flex-1 flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 py-1.5 cursor-pointer"
-              >
-                <FolderPlus className="w-3 h-3 text-blue-400" />
-                New Vault
-              </button>
+            <div className="p-2.5 border-t border-zinc-800/80 space-y-1.5 text-[11px]">
+              {electronPlatform && (
+                <button
+                  type="button"
+                  onClick={handleOpenLocalDesktopFile}
+                  className="w-full flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-200 py-1.5 cursor-pointer"
+                  title="Open any .md file directly from disk (Ctrl+Shift+O)"
+                >
+                  <FileText className="w-3 h-3 text-zinc-400" />
+                  Open Local .md File
+                </button>
+              )}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="flex-1 flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 py-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3 h-3 text-purple-400" />
+                  Import Vault
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewWorkspaceModalOpen(true)}
+                  className="flex-1 flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 py-1.5 cursor-pointer"
+                >
+                  <FolderPlus className="w-3 h-3 text-blue-400" />
+                  New Vault
+                </button>
+              </div>
             </div>
           </nav>
         )}
@@ -1819,7 +1983,10 @@ export default function CortexMdPage() {
               conversationsCount={conversations.length}
               streakDays={streakDays}
               csrfToken={csrfToken}
-              onOpenNote={(id) => openNote(id)}
+              onOpenNote={(id) => {
+                setLocalDesktopFile(null);
+                openNote(id);
+              }}
               onCreateNote={() => setNewNoteModalOpen(true)}
               onOpenDaily={() => handleOpenDaily()}
               onOpenView={(v) => setMainView(v)}
@@ -1836,33 +2003,73 @@ export default function CortexMdPage() {
             <MarkdownWorkspace
               workspaceSlug={activeWorkspaceSlug}
               workspaceNotes={notes}
-              openTabs={openTabs}
-              activeNote={activeNote}
-              draftContent={draftContent}
-              dirty={dirty}
+              openTabs={localDesktopFile ? [] : openTabs}
+              activeNote={
+                localDesktopFile
+                  ? {
+                      id: `local:${localDesktopFile.filePath}`,
+                      workspaceId: "local",
+                      relPath: localDesktopFile.name,
+                      folder: "",
+                      title: localDesktopFile.name.replace(/\.(md|markdown|txt)$/i, ""),
+                      objectType: "note",
+                      tags: [],
+                      isPinned: false,
+                      isFavorite: false,
+                      isTrashed: false,
+                      wordCount: localDesktopFile.content.trim()
+                        ? localDesktopFile.content.trim().split(/\s+/).length
+                        : 0,
+                      updatedAt: Date.now(),
+                      createdAt: Date.now(),
+                      mtimeMs: Date.now(),
+                      sha256: "",
+                      body: localDesktopFile.content,
+                      frontmatter: {},
+                    }
+                  : activeNote
+              }
+              draftContent={localDesktopFile ? localDesktopFile.content : draftContent}
+              dirty={localDesktopFile ? localDesktopFile.dirty : dirty}
               saving={saving}
               lastSavedAt={lastSavedAt}
-              headings={headings}
-              outgoingLinks={outgoingLinks}
-              backlinks={backlinks}
-              unlinkedMentions={unlinkedMentions}
-              relatedNotes={relatedNotes}
-              versions={versions}
-              localGraph={localGraph}
-              transclusions={transclusions}
-              queryResults={queryResults}
-              highlightLines={highlightLines}
-              conflict={conflict}
+              headings={localDesktopFile ? [] : headings}
+              outgoingLinks={localDesktopFile ? [] : outgoingLinks}
+              backlinks={localDesktopFile ? [] : backlinks}
+              unlinkedMentions={localDesktopFile ? [] : unlinkedMentions}
+              relatedNotes={localDesktopFile ? [] : relatedNotes}
+              versions={localDesktopFile ? [] : versions}
+              localGraph={localDesktopFile ? { nodes: [], edges: [] } : localGraph}
+              transclusions={localDesktopFile ? {} : transclusions}
+              queryResults={localDesktopFile ? {} : queryResults}
+              highlightLines={localDesktopFile ? null : highlightLines}
+              conflict={localDesktopFile ? null : conflict}
               typography={typography}
               writingPrompts={writingPrompts}
               writingProfile={writingProfile}
-              noteGDriveLink={activeNote ? gdriveLinks[activeNote.id] || null : null}
+              noteGDriveLink={
+                !localDesktopFile && activeNote ? gdriveLinks[activeNote.id] || null : null
+              }
+              providers={providers}
+              selectedProviderId={selectedProviderId}
+              onSelectProviderId={handleSelectProviderId}
+              localFileBanner={
+                localDesktopFile
+                  ? {
+                      filePath: localDesktopFile.filePath,
+                      onClose: () => setLocalDesktopFile(null),
+                    }
+                  : null
+              }
               onOpenWritingStudio={() => setWritingStudioOpen(true)}
               onOpenDriveExport={(tab = "export") =>
                 setDriveExportModal({ open: true, tab })
               }
               onClearHighlight={() => setHighlightLines(null)}
-              onSelectTab={(id) => openNote(id)}
+              onSelectTab={(id) => {
+                setLocalDesktopFile(null);
+                openNote(id);
+              }}
               onCloseTab={(id) => {
                 setOpenTabs((prev) => {
                   const next = prev.filter((t) => t.id !== id);
@@ -1875,42 +2082,58 @@ export default function CortexMdPage() {
                 });
               }}
               onChangeDraft={(next) => {
-                setDraftContent(next);
-                setDirty(true);
-              }}
-              onSaveNow={(force) => saveCurrentNote(force)}
-              onRenameNote={async (newRelPath) => {
-                if (!activeNote) return;
-                const res = await fetch("/api/notes", {
-                  method: "PUT",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "x-csrf-token": csrfToken,
-                  },
-                  body: JSON.stringify({
-                    action: "rename",
-                    noteId: activeNote.id,
-                    newRelPath,
-                  }),
-                });
-                const data = await res.json();
-                if (!res.ok) {
-                  throw new Error(data.error || "Failed to rename note");
+                if (localDesktopFile) {
+                  setLocalDesktopFile((prev) =>
+                    prev ? { ...prev, content: next, dirty: true } : null,
+                  );
+                } else {
+                  setDraftContent(next);
+                  setDirty(true);
                 }
-                const renamed = data.note as NoteDetail;
-                setOpenTabs((prev) =>
-                  prev.map((t) =>
-                    t.id === renamed.id
-                      ? { id: renamed.id, title: renamed.title, relPath: renamed.relPath }
-                      : t,
-                  ),
-                );
-                await openNote(renamed.id);
-                loadWorkspaceData(activeWorkspaceSlug);
-                notify(
-                  `Renamed to ${renamed.relPath} (refactored ${data.refactoredBacklinksCount ?? 0} backlink(s) across ${data.updatedReferrerCount ?? 0} note(s)).`,
-                );
               }}
+              onSaveNow={(force) => {
+                if (localDesktopFile) {
+                  saveLocalDesktopFile();
+                } else {
+                  saveCurrentNote(force);
+                }
+              }}
+              onRenameNote={
+                localDesktopFile
+                  ? undefined
+                  : async (newRelPath) => {
+                      if (!activeNote) return;
+                      const res = await fetch("/api/notes", {
+                        method: "PUT",
+                        headers: {
+                          "Content-Type": "application/json",
+                          "x-csrf-token": csrfToken,
+                        },
+                        body: JSON.stringify({
+                          action: "rename",
+                          noteId: activeNote.id,
+                          newRelPath,
+                        }),
+                      });
+                      const data = await res.json();
+                      if (!res.ok) {
+                        throw new Error(data.error || "Failed to rename note");
+                      }
+                      const renamed = data.note as NoteDetail;
+                      setOpenTabs((prev) =>
+                        prev.map((t) =>
+                          t.id === renamed.id
+                            ? { id: renamed.id, title: renamed.title, relPath: renamed.relPath }
+                            : t,
+                        ),
+                      );
+                      await openNote(renamed.id);
+                      loadWorkspaceData(activeWorkspaceSlug);
+                      notify(
+                        `Renamed to ${renamed.relPath} (refactored ${data.refactoredBacklinksCount ?? 0} backlink(s) across ${data.updatedReferrerCount ?? 0} note(s)).`,
+                      );
+                    }
+              }
               onInlineRewrite={async ({
                 selectedText,
                 instruction,
@@ -1918,10 +2141,10 @@ export default function CortexMdPage() {
                 diffLevel,
                 scope,
                 targetLanguage,
+                providerId,
+                onStreamChunk,
               }) => {
-                const enabledExternal = providers.find(
-                  (p) => p.available && p.configured && p.id !== "local-hybrid",
-                );
+                const chosenProvider = (providerId || selectedProviderId || "local-hybrid") as ProviderId;
                 const res = await fetch("/api/ai/rewrite", {
                   method: "POST",
                   headers: {
@@ -1930,23 +2153,102 @@ export default function CortexMdPage() {
                   },
                   body: JSON.stringify({
                     workspaceSlug: activeWorkspaceSlug,
-                    noteRelPath,
+                    noteRelPath: localDesktopFile ? "" : noteRelPath,
                     selectedText,
                     instruction,
                     diffLevel,
                     scope,
                     targetLanguage,
-                    providerId: (enabledExternal?.id || "local-hybrid") as ProviderId,
+                    providerId: chosenProvider,
+                    stream: true,
                   }),
                 });
-                const data = await res.json();
                 if (!res.ok) {
-                  throw new Error(data.error || "Inline AI rewrite failed");
+                  const errData = await res.json().catch(() => ({}));
+                  throw new Error(errData.error || "Inline AI rewrite failed");
                 }
+                const ct = res.headers.get("content-type") || "";
+                if (ct.includes("text/event-stream") && res.body) {
+                  const reader = res.body.getReader();
+                  const decoder = new TextDecoder();
+                  let buffer = "";
+                  let finalPayload: {
+                    replacementText: string;
+                    diffPreview: string;
+                    diffLevel?: "word" | "sentence" | "char";
+                    providerUsed?: string;
+                    fallbackWarning?: string;
+                  } | null = null;
+
+                  while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const blocks = buffer.split("\n\n");
+                    buffer = blocks.pop() || "";
+                    for (const block of blocks) {
+                      const lines = block.split("\n");
+                      const evLine = lines.find((l) => l.startsWith("event:"));
+                      const dataLine = lines.find((l) => l.startsWith("data:"));
+                      if (!evLine || !dataLine) continue;
+                      const evName = evLine.slice(6).trim();
+                      const rawJson = dataLine.slice(5).trim();
+                      try {
+                        const parsed = JSON.parse(rawJson);
+                        if (evName === "chunk" && typeof parsed.partial === "string") {
+                          onStreamChunk?.(parsed.partial);
+                        } else if (evName === "done") {
+                          finalPayload = parsed;
+                        } else if (evName === "error") {
+                          throw new Error(parsed.error || "Streaming rewrite failed");
+                        }
+                      } catch (e) {
+                        if (evName === "error") throw e;
+                      }
+                    }
+                  }
+                  if (!finalPayload) {
+                    throw new Error("Incomplete streaming response from AI rewrite");
+                  }
+                  return {
+                    replacementText: finalPayload.replacementText,
+                    diffPreview: finalPayload.diffPreview,
+                    diffLevel: finalPayload.diffLevel,
+                    providerUsed: finalPayload.providerUsed,
+                    fallbackWarning: finalPayload.fallbackWarning,
+                  };
+                }
+
+                const data = await res.json();
                 return {
                   replacementText: data.replacementText,
                   diffPreview: data.diffPreview,
                   diffLevel: data.diffLevel,
+                  providerUsed: data.providerUsed,
+                  fallbackWarning: data.fallbackWarning,
+                };
+              }}
+              onRequestCritique={async ({ markdown, noteRelPath, providerId }) => {
+                const chosenProvider = (providerId || selectedProviderId || "local-hybrid") as ProviderId;
+                const res = await fetch("/api/ai/critique", {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "x-csrf-token": csrfToken,
+                  },
+                  body: JSON.stringify({
+                    workspaceSlug: activeWorkspaceSlug,
+                    noteRelPath: localDesktopFile ? "" : noteRelPath,
+                    markdown,
+                    providerId: chosenProvider,
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                  throw new Error(data.error || "Editorial critique failed");
+                }
+                return {
+                  comments: data.comments || [],
                   providerUsed: data.providerUsed,
                   fallbackWarning: data.fallbackWarning,
                 };

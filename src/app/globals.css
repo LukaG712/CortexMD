@@ -730,3 +730,116 @@ pre,
 :root[data-theme="white"] .bg-black\/80 {
   background-color: rgba(0, 0, 0, 0.35) !important;
 }
+
+/* Electron Native Frameless Titlebar Drag Regions */
+.electron-drag {
+  -webkit-app-region: drag;
+}
+
+.electron-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Synchronized Zen Writing Backdrop (True Paragraph Focus + Live Markdown Styling + Find Highlights) */
+.zen-editor-textarea-layered {
+  color: transparent !important;
+  caret-color: var(--text-primary);
+}
+
+.zen-editor-textarea-layered::selection {
+  background: rgba(163, 163, 163, 0.28);
+  color: transparent;
+}
+
+:root[data-theme="white"] .zen-editor-textarea-layered::selection {
+  background: rgba(17, 17, 17, 0.14);
+}
+
+.zen-backdrop-para-dim {
+  opacity: 0.25;
+  transition: opacity 180ms ease;
+}
+
+.zen-backdrop-para-active {
+  opacity: 1;
+  transition: opacity 180ms ease;
+}
+
+.zen-md-marker {
+  opacity: 0.34;
+}
+
+.zen-md-heading {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.zen-md-bold {
+  font-weight: 700;
+}
+
+.zen-md-italic {
+  font-style: italic;
+}
+
+.zen-md-code {
+  background: var(--bg-elevated);
+  border-radius: 3px;
+}
+
+.zen-md-quote {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.zen-find-mark {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 2px;
+  color: inherit;
+}
+
+.zen-find-mark-active {
+  background: #f5f5f5;
+  color: #0a0a0a;
+  border-radius: 2px;
+}
+
+:root[data-theme="white"] .zen-find-mark {
+  background: rgba(0, 0, 0, 0.12);
+}
+
+:root[data-theme="white"] .zen-find-mark-active {
+  background: #111111;
+  color: #ffffff;
+}
+
+/* Monochrome Writing Target Hairline & Editorial Critique Cards (Carbon & White) */
+.zen-hairline-track {
+  background: var(--border-subtle);
+}
+
+.zen-hairline-fill {
+  background: var(--text-primary);
+}
+
+.zen-critique-card {
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+}
+
+.zen-critique-suggestion {
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.zen-btn-primary {
+  background: var(--accent-solid-bg);
+  color: var(--accent-solid-fg);
+}
+
+.zen-btn-primary:hover {
+  opacity: 0.9;
+}
+
+

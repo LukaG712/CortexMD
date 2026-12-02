@@ -16,6 +16,13 @@
       "filter": ["**/*"]
     }
   ],
+  "fileAssociations": [
+    {
+      "ext": ["md", "markdown"],
+      "name": "Markdown Document",
+      "role": "Editor"
+    }
+  ],
   "win": {
     "target": [
       {
